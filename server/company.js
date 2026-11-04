@@ -66,6 +66,8 @@ class Company extends EventEmitter {
       this.state.queue = [];
       changed = true;
     }
+    // 끝난 업무에 딸린 쪽지는 다른 업무 지시문에 섞이지 않게 버린다
+    for (const t of this.state.tasks) if (['done', 'cancelled'].includes(t.status) && this._dropInbox(t)) changed = true;
     if (changed) this.store.save();
   }
 
@@ -471,26 +473,112 @@ class Company extends EventEmitter {
     return { taskId: t.id, created: false };
   }
 
-  approve(taskId) {
+  // 승인 요청 기록 (승인 목록·업무 상세에 결정과 코멘트를 보여준다)
+  _decide(t, state, comment) {
+    const now = new Date().toISOString();
+    t.approval = { ...t.approval, state, comment: comment || '', decidedAt: now };
+    const last = (t.approvals || []).filter((a) => !a.state).pop();
+    if (last) Object.assign(last, { state, comment: comment || '', decidedAt: now });
+  }
+
+  // 승인 코멘트는 개발 지시문에 함께 넘어간다
+  approve(taskId, comment = '') {
     const t = this.task(taskId);
     if (!t || t.status !== 'waiting_approval') throw httpError(409, '승인 대기 중인 업무가 아님');
+    comment = String(comment || '').trim().slice(0, 500);
     t.stages[t.stageIndex].approved = true;
-    t.approval = { ...t.approval, state: 'approved', decidedAt: new Date().toISOString() };
+    this._decide(t, 'approved', comment);
     t.status = 'queued';
     this.state.queue.unshift(t.id);
-    this.msg('ceo', 'pm', '승인', '승인함', { projectId: t.projectId, taskId: t.id });
+    this.msg('ceo', 'pm', '승인', `승인함${comment ? `\n코멘트: ${comment}` : ''}`, { projectId: t.projectId, taskId: t.id });
     this._emitTask(t);
     this.pump();
     return this.taskSummary(t);
   }
 
+  // 반려: 사유가 있으면 총괄이 사유를 반영해 계획부터 다시 세우고 승인을 다시 요청한다.
+  // 사유가 없으면 업무를 취소한다. 다시 계획하는 횟수는 되돌림 상한을 따로 센다.
   reject(taskId, reason = '') {
     const t = this.task(taskId);
     if (!t || t.status !== 'waiting_approval') throw httpError(409, '승인 대기 중인 업무가 아님');
-    t.approval = { ...t.approval, state: 'rejected', decidedAt: new Date().toISOString() };
-    this.msg('ceo', 'pm', '승인', `반려함${reason ? `: ${reason}` : ''}`, { projectId: t.projectId, taskId: t.id });
-    this._cancelTask(t, '대표가 승인 요청을 반려함');
+    reason = String(reason || '').trim().slice(0, 500);
+    this._decide(t, 'rejected', reason);
+    this.msg('ceo', 'pm', '승인', `반려함${reason ? `\n반려 사유: ${reason}` : ' (업무 취소)'}`, { projectId: t.projectId, taskId: t.id });
+    if (!reason) {
+      this._cancelTask(t, '대표가 승인 요청을 반려하고 취소함');
+      return this.taskSummary(t);
+    }
+    t.retries.reject = (t.retries.reject || 0) + 1;
+    if (t.retries.reject > this.config.testRetries) {
+      this._needsDecision(t, `승인 반려 ${t.retries.reject}번째. 다시 계획 상한(${this.config.testRetries}회)을 넘음`);
+      return this.taskSummary(t);
+    }
+    t.instructions.push({ text: `[승인 반려] ${reason}`, attachments: [], at: new Date().toISOString() });
+    t.stages = [{ kind: 'plan', role: 'pm', rerun: `대표가 승인 요청을 반려함. 반려 사유를 반영해 계획을 다시 세우는 중` }];
+    t.stageIndex = 0;
+    t.status = 'queued';
+    this.state.queue.unshift(t.id);
+    this._emitTask(t);
+    this.pump();
     return this.taskSummary(t);
+  }
+
+  // 업무 목록의 "완료 처리": 최종 보고가 오지 않아 멈춘 업무를 대표가 직접 끝낸다.
+  // 총괄의 마지막 보고(없으면 마지막 담당 결과)로 보고서를 만들고 완료 보고 카드를 띄운다.
+  complete(taskId) {
+    const t = this.task(taskId);
+    if (!t) throw httpError(404, `없는 업무: ${taskId}`);
+    if (['done', 'cancelled'].includes(t.status)) throw httpError(409, '이미 끝난 업무');
+    this.state.queue = this.state.queue.filter((x) => x !== t.id);
+    if (this.running && this.running.taskId === t.id) {
+      t.cancelRequested = true;
+      if (this.running.role) this.agents.stop(this.running.role, 'cancel');
+    }
+    const outs = t.outputs.filter((o) => o.kind !== 'plan' && o.kind !== 'skip');
+    const last = [...outs].reverse().find((o) => o.kind === 'report') || outs[outs.length - 1];
+    const body = last
+      ? `${last.text}\n\n> ${this.ceo()}이 직접 완료 처리함 (${this.config.roles[last.role].title}의 마지막 결과로 보고서를 만듦)`
+      : `${this.ceo()}이 직접 완료 처리함 (담당 결과 없음)`;
+    this._finish(t, body, { manual: true });
+    this.msg('ceo', 'pm', '메모', `${t.id} 완료 처리함`, { projectId: t.projectId, taskId: t.id });
+    return this.taskSummary(t);
+  }
+
+  cancel(taskId) {
+    const t = this.task(taskId);
+    if (!t) throw httpError(404, `없는 업무: ${taskId}`);
+    if (['done', 'cancelled'].includes(t.status)) throw httpError(409, '이미 끝난 업무');
+    this._cancelTask(t, '대표가 취소함');
+    this.msg('ceo', 'pm', '메모', `${t.id} 취소함`, { projectId: t.projectId, taskId: t.id });
+    return this.taskSummary(t);
+  }
+
+  // 완료 보고 카드 확인
+  markReportSeen(taskId) {
+    const t = this.task(taskId);
+    if (!t || t.status !== 'done') throw httpError(409, '완료된 업무가 아님');
+    t.reportSeen = true;
+    this._emitTask(t);
+    return this.taskSummary(t);
+  }
+
+  // 완료: report.md를 보장하고 완료 보고 카드를 띄운다 (reportSeen=false)
+  _finish(t, fallbackText, { manual = false } = {}) {
+    const report = path.join(this.taskDir(t), 'report.md');
+    if (manual || !fs.existsSync(report)) {
+      fs.mkdirSync(path.dirname(report), { recursive: true });
+      const prev = manual && fs.existsSync(report) ? fs.readFileSync(report, 'utf8') : null;
+      fs.writeFileSync(report, prev ? `${prev}\n\n---\n${fallbackText}\n` : `# ${t.id} ${t.title}\n\n${fallbackText}\n`);
+      t.reportFallback = true;
+    }
+    if (manual) t.manualComplete = true;
+    this._dropInbox(t);
+    t.reportPath = path.relative(this.paths.shared, report);
+    t.status = 'done';
+    t.decision = null;
+    t.reportSeen = false;
+    t.finishedAt = new Date().toISOString();
+    this._emitTask(t);
   }
 
   // 중단·판단 대기 업무를 지시 없이 그대로 이어서 진행
@@ -506,8 +594,21 @@ class Company extends EventEmitter {
     return this.taskSummary(t);
   }
 
+  // 이 업무에 딸린 받은 쪽지를 모든 직원에게서 지운다. 지운 수를 돌려준다
+  _dropInbox(t) {
+    let n = 0;
+    for (const [role, list] of Object.entries(this.state.inbox || {})) {
+      const keep = list.filter((x) => x.taskId !== t.id);
+      n += list.length - keep.length;
+      this.state.inbox[role] = keep;
+    }
+    if (n) this.store.appendEvent({ type: 'inbox_dropped', taskId: t.id, count: n });
+    return n;
+  }
+
   _cancelTask(t, reason) {
     this.state.queue = this.state.queue.filter((x) => x !== t.id);
+    this._dropInbox(t);
     if (this.running && this.running.taskId === t.id) {
       t.cancelRequested = true;
       if (this.running.role) this.agents.stop(this.running.role, 'cancel');
@@ -569,7 +670,9 @@ class Company extends EventEmitter {
         }
         t.status = 'waiting_approval';
         t.approval = { state: 'pending', requestedAt: new Date().toISOString() };
-        this.msg('pm', 'ceo', '승인', this._approvalText(t), { projectId: t.projectId, taskId: t.id });
+        const text = this._approvalText(t);
+        (t.approvals ||= []).push({ requestedAt: t.approval.requestedAt, text });
+        this.msg('pm', 'ceo', '승인', text, { projectId: t.projectId, taskId: t.id });
         this._emitTask(t);
         return;
       }
@@ -635,17 +738,8 @@ class Company extends EventEmitter {
     }
 
     // 완료
-    const report = path.join(this.taskDir(t), 'report.md');
-    if (!fs.existsSync(report)) {
-      const last = [...t.outputs].reverse().find((o) => o.kind === 'report');
-      fs.mkdirSync(path.dirname(report), { recursive: true });
-      fs.writeFileSync(report, `# ${t.id} ${t.title}\n\n${last ? last.text : '(보고 내용 없음)'}\n`);
-      t.reportFallback = true;
-    }
-    t.reportPath = path.relative(this.paths.shared, report);
-    t.status = 'done';
-    t.finishedAt = new Date().toISOString();
-    this._emitTask(t);
+    const last = [...t.outputs].reverse().find((o) => o.kind === 'report');
+    this._finish(t, last ? last.text : '(보고 내용 없음)');
   }
 
   _lastIndex(t, pred) {
@@ -811,6 +905,10 @@ class Company extends EventEmitter {
       `${ceo} 원래 지시: ${t.instruction}`,
     ];
     if (t.instructions.length) L.push(`${ceo} 추가 지시:`, ...t.instructions.map((x) => `- ${x.text}`));
+    // 승인 코멘트는 개발뿐 아니라 그 뒤 단계(검토·테스트·보고)도 알아야 대표 지시로 판단한다
+    if (st.kind !== 'plan' && t.approval && t.approval.state === 'approved' && t.approval.comment) {
+      L.push(`${ceo} 승인 코멘트 (대표 지시이므로 따른 것은 정상): ${t.approval.comment}`);
+    }
     const atts = t.attachments.map((a) => ({ ...a, abs: path.join(this.paths.shared, a.rel) }));
     L.push(...this._attachLines(atts));
 
@@ -824,7 +922,10 @@ class Company extends EventEmitter {
       }
     }
     if (st.rollback) L.push('', `되돌림 사유: ${st.rollback}`);
-    if (st.rerun) L.push('', `(참고) ${st.rerun}. 중복 접수가 아님. 이미 만든 산출물이 있으면 확인하고 이어서 마무리해.`);
+    if (st.rerun) {
+      L.push('', st.kind === 'plan' ? `(참고) ${st.rerun}. 추가 지시의 반려 사유를 꼭 반영해.`
+        : `(참고) ${st.rerun}. 중복 접수가 아님. 이미 만든 산출물이 있으면 확인하고 이어서 마무리해.`);
+    }
     if (st.kind !== 'plan') {
       L.push(
         '',
@@ -862,6 +963,7 @@ class Company extends EventEmitter {
         L.push(`총괄 지시: ${brief || '원래 지시대로 처리'}`);
         if (st.role === 'developer') {
           L.push('할 일: 참고 경로의 소스를 직접 수정해. git 쓰기는 하지 마. 답에 바꾼 파일 목록과 이유를 짧게.');
+          if (t.approval && t.approval.state === 'approved' && t.approval.comment) L.push(`${ceo} 승인 코멘트(꼭 반영): ${t.approval.comment}`);
           if (t.outputs.some((o) => o.role === 'designer' && o.kind === 'work')) L.push('디자인 시안이 있으면 그 파일을 읽고 시안대로 반영해.');
         } else if (st.role === 'designer') {
           L.push('할 일: 화면·문서 시안(구성, 문구, 색, 배치)을 업무 폴더에 1페이지 이내 Markdown 파일로 남겨. 소스는 고치지 마. 다음 담당이 그대로 따라 만들 수 있게 구체적으로. 답은 결론부터 짧게, 만든 파일 경로 포함.');
@@ -945,7 +1047,9 @@ class Company extends EventEmitter {
       flow: t.stages.map((s) => (s.kind === 'approval' ? 'approval' : `${s.kind}:${s.role}${s.skipped ? ':skip' : ''}`)),
       waitingFor: t.waitingFor || null,
       stageIndex: t.stageIndex, retries: t.retries, decision: t.decision, approval: t.approval,
-      reportPath: t.reportPath, createdAt: t.createdAt, startedAt: t.startedAt, finishedAt: t.finishedAt,
+      reportPath: t.reportPath, reportSeen: t.reportSeen !== false, manualComplete: !!t.manualComplete,
+      approvals: (t.approvals || []).map(({ requestedAt, state, comment, decidedAt }) => ({ requestedAt, state: state || null, comment: comment || '', decidedAt: decidedAt || null })),
+      createdAt: t.createdAt, startedAt: t.startedAt, finishedAt: t.finishedAt,
     };
   }
 
@@ -958,7 +1062,7 @@ class Company extends EventEmitter {
         report = fs.readFileSync(path.join(this.paths.shared, t.reportPath), 'utf8');
       } catch {}
     }
-    return { ...this.taskSummary(t), instruction: t.instruction, instructions: t.instructions, attachments: t.attachments, plan: t.plan, outputs: t.outputs, report };
+    return { ...this.taskSummary(t), instruction: t.instruction, instructions: t.instructions, attachments: t.attachments, plan: t.plan, outputs: t.outputs, approvals: t.approvals || [], report };
   }
 
   // 메신저: 날짜(events.jsonl) 또는 최근 쪽지, 범위(all | chat | 프로젝트ID), 태그(종류) 필터

@@ -249,9 +249,12 @@ function createServer({ root = ROOT, mock = false, runner } = {}) {
   // 업무
   route('GET', /^\/api\/tasks$/, () => store.state.tasks.map((t) => company.taskSummary(t)));
   route('GET', /^\/api\/tasks\/(T-\d+)$/, (req, url, res, [id]) => company.taskDetail(id));
-  route('POST', /^\/api\/tasks\/(T-\d+)\/approve$/, (req, url, res, [id]) => company.approve(id));
+  route('POST', /^\/api\/tasks\/(T-\d+)\/approve$/, async (req, url, res, [id]) => company.approve(id, (await readBody(req)).comment));
   route('POST', /^\/api\/tasks\/(T-\d+)\/reject$/, async (req, url, res, [id]) => company.reject(id, (await readBody(req)).reason));
   route('POST', /^\/api\/tasks\/(T-\d+)\/resume$/, (req, url, res, [id]) => company.resume(id));
+  route('POST', /^\/api\/tasks\/(T-\d+)\/complete$/, (req, url, res, [id]) => company.complete(id));
+  route('POST', /^\/api\/tasks\/(T-\d+)\/cancel$/, (req, url, res, [id]) => company.cancel(id));
+  route('POST', /^\/api\/tasks\/(T-\d+)\/report-seen$/, (req, url, res, [id]) => company.markReportSeen(id));
 
   // 직원 (검증용 직접 지시 포함)
   route('POST', /^\/api\/agents\/([a-z]+)\/(ask|stop|reset-memory)$/, async (req, url, res, [id, action]) => {

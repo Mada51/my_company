@@ -76,6 +76,7 @@ async function loadState({ quiet = false } = {}) {
   renderBanners();
   renderScope();
   renderApproval();
+  renderReportCard();
   renderDashboard();
   placeholder();
   if (S.detail && !S.staff[S.detail]) closeDetail();
@@ -612,20 +613,31 @@ async function openTask(id) {
     <h3><span class="task-id">${t.id}</span> ${esc(t.title)} <span class="st ${t.status}">${TASK_KO[t.status]}</span></h3>
     ${flowChips(t)}
     ${t.decision ? `<p style="color:var(--orange)">${esc(t.decision.reason)}</p>` : ''}
+    ${(t.approvals || []).some((a) => a.state) ? `<p><b>승인 기록</b></p>${approvalHistory(t)}` : ''}
     <p><b>원래 지시</b><br>${esc(t.instruction)}</p>
     ${t.instructions.length ? `<p><b>추가 지시</b><br>${t.instructions.map((x) => esc(x.text)).join('<br>')}</p>` : ''}
     ${t.attachments.length ? `<p><b>첨부</b> ${t.attachments.map((a) => `<a href="/api/file?path=${encodeURIComponent(a.rel)}" target="_blank">${esc(a.name)}</a>`).join(' ')}</p>` : ''}
     <p><b>단계별 결과</b></p>${t.outputs.filter((o) => o.kind !== 'plan').map((o) => `<div class="out"><b style="color:${who(o.role).color}">${esc(o.kind === 'skip' ? (S.staff[o.role] || {}).title : who(o.role).label)}</b> · ${STAGE_KO[o.kind] || '작업'}\n${esc(o.text)}</div>`).join('') || '<div class="dim">아직 없음</div>'}
     ${t.report ? `<p><b>최종 보고서</b> <span class="dim">shared/${esc(t.reportPath)}</span></p><pre class="report">${esc(t.report)}</pre>` : ''}
     <div class="foot">
+      ${['done', 'cancelled'].includes(t.status) ? '' : '<button class="danger" id="tCancel" title="업무를 그만둡니다">취소</button><button class="ghost-btn" id="tComplete" title="최종 보고가 오지 않아 멈춘 업무를 직접 끝냅니다">완료 처리</button>'}
       ${['interrupted', 'needs_decision'].includes(t.status) ? '<button class="ghost-btn" id="tResume">그대로 이어서 진행</button>' : ''}
-      ${t.status === 'waiting_approval' ? '<button class="danger" id="tReject">반려</button><button class="approve" id="tApprove">승인</button>' : ''}
+      ${t.status === 'waiting_approval' ? '<input id="tComment" placeholder="코멘트 · 반려 사유 (선택)" maxlength="500" style="flex:1"><button class="danger" id="tReject">반려</button><button class="approve" id="tApprove">승인</button>' : ''}
       <button class="ghost-btn" id="tBack">목록</button><button class="ghost-btn" data-close>닫기</button></div>`);
   box.querySelector('#tBack').onclick = openTaskList;
   const act = (sel, fn) => box.querySelector(sel) && (box.querySelector(sel).onclick = async () => { try { await fn(); closeModal(); } catch (e) { toast(e.message, 'err'); } });
   act('#tResume', () => api('POST', `/api/tasks/${id}/resume`));
-  act('#tApprove', () => approve(id));
-  act('#tReject', () => reject(id));
+  const twice = (sel, path, msg) => box.querySelector(sel) && confirmTwice(box.querySelector(sel), async () => {
+    await api('POST', `/api/tasks/${id}/${path}`);
+    toast(msg);
+    closeModal();
+  }, '4초 안에 한 번 더');
+  twice('#tCancel', 'cancel', `${id} 취소함`);
+  twice('#tComplete', 'complete', `${id} 완료 처리함`);
+  if (t.status === 'done' && t.reportSeen === false) api('POST', `/api/tasks/${id}/report-seen`).catch(() => {});
+  const cm = () => (box.querySelector('#tComment') || {}).value?.trim() || '';
+  act('#tApprove', () => approve(id, cm()));
+  act('#tReject', () => reject(id, cm()));
 }
 
 const waitingTasks = () => S.tasks.filter((t) => t.status === 'waiting_approval')
@@ -634,40 +646,90 @@ const approvalText = (t) => {
   const m = [...S.messages].reverse().find((x) => x.taskId === t.id && x.kind === '승인' && x.from === 'pm');
   return m ? m.text : `승인 요청 ${t.id} "${t.title}"`;
 };
-async function approve(id) {
-  await api('POST', `/api/tasks/${id}/approve`);
-  toast(`${id} 승인함`);
+async function approve(id, comment = '') {
+  await api('POST', `/api/tasks/${id}/approve`, { comment });
+  toast(`${id} 승인함${comment ? ' (코멘트 전달)' : ''}`);
 }
-async function reject(id) {
-  await api('POST', `/api/tasks/${id}/reject`, {});
-  toast(`${id} 반려함`, 'warn');
+// 반려: 사유가 있으면 총괄이 사유를 반영해 다시 계획하고, 없으면 업무를 취소한다
+async function reject(id, reason = '') {
+  if (!reason && !confirm(`${id}: 반려 사유 없이 반려하면 업무가 취소돼요. 취소할까요?\n(사유를 적으면 총괄이 반영해서 다시 계획해요)`)) return false;
+  await api('POST', `/api/tasks/${id}/reject`, { reason });
+  toast(reason ? `${id} 반려함. 총괄이 사유를 반영해 다시 계획해요` : `${id} 반려하고 취소함`, 'warn');
+  return true;
+}
+const APPROVAL_KO = { approved: '승인', rejected: '반려' };
+function approvalHistory(t) {
+  const done = (t.approvals || []).filter((a) => a.state);
+  if (!done.length) return '';
+  return `<div class="ap-hist">${done.map((a) => `<div><span class="st ${a.state === 'approved' ? 'done' : 'needs_decision'}">${APPROVAL_KO[a.state]}</span> <span class="dim">${hhmm(a.decidedAt)}</span> ${a.comment ? esc(a.comment) : '<span class="dim">(코멘트 없음)</span>'}</div>`).join('')}</div>`;
 }
 
 function renderApproval() {
   const list = waitingTasks();
   const card = $('#approvalCard');
   card.classList.toggle('hidden', !list.length);
-  if (!list.length) return;
+  if (!list.length) {
+    card.dataset.key = '';
+    return;
+  }
   const t = list[0];
-  card.innerHTML = `<div class="body"><b>승인 요청</b> ${esc(approvalText(t))}${list.length > 1 ? ` <button class="more" id="apMore">외 ${list.length - 1}건</button>` : ''}</div>
-    <button class="danger" id="apReject">반려</button><button class="approve" id="apOk">승인</button>`;
-  $('#apOk').onclick = () => approve(t.id).catch((e) => toast(e.message, 'err'));
-  $('#apReject').onclick = () => reject(t.id).catch((e) => toast(e.message, 'err'));
+  // 5초마다 다시 그려도 입력 중인 코멘트가 지워지지 않게, 보여줄 업무가 바뀔 때만 새로 그린다
+  const key = `${t.id}:${t.approvals ? t.approvals.length : 0}:${list.length}`;
+  if (card.dataset.key === key) return;
+  card.dataset.key = key;
+  card.innerHTML = `<div class="body"><b>승인 요청</b> ${esc(approvalText(t).replace(/^승인 요청\s*/, ''))}${list.length > 1 ? ` <button class="more" id="apMore">외 ${list.length - 1}건</button>` : ''}</div>
+    <div class="ap-act"><input id="apComment" placeholder="코멘트 · 반려 사유 (선택)" maxlength="500">
+    <div class="ap-btns"><button class="danger" id="apReject">반려</button><button class="approve" id="apOk">승인</button></div></div>`;
+  const comment = () => $('#apComment').value.trim();
+  $('#apOk').onclick = () => approve(t.id, comment()).catch((e) => toast(e.message, 'err'));
+  $('#apReject').onclick = () => reject(t.id, comment()).catch((e) => toast(e.message, 'err'));
   if ($('#apMore')) $('#apMore').onclick = openApprovalList;
+}
+
+// 완료 보고 카드: 업무가 끝나면 채팅창 위에 보고서가 뜨고, 확인을 누르면 사라진다
+const reportCache = {};
+async function renderReportCard() {
+  const card = $('#reportCard');
+  const list = S.tasks.filter((t) => t.status === 'done' && t.reportSeen === false)
+    .sort((a, b) => String(b.finishedAt).localeCompare(String(a.finishedAt)));
+  card.classList.toggle('hidden', !list.length);
+  if (!list.length) {
+    card.dataset.key = '';
+    return;
+  }
+  const t = list[0];
+  const key = `${t.id}:${list.length}`;
+  if (card.dataset.key === key) return;
+  card.dataset.key = key;
+  if (!reportCache[t.id]) {
+    try { reportCache[t.id] = (await api('GET', `/api/tasks/${t.id}`)).report || ''; } catch { reportCache[t.id] = ''; }
+  }
+  const body = reportCache[t.id].replace(/^#.*\n+/, '').trim();
+  card.innerHTML = `<div class="body"><b>완료 보고</b> <span class="task-id">${t.id}</span> ${esc(t.title)}${t.manualComplete ? ' <span class="dim">(직접 완료 처리)</span>' : ''}${list.length > 1 ? ` <span class="dim">외 ${list.length - 1}건</span>` : ''}
+    <div class="rp-text">${esc(body.slice(0, 800)) || '<span class="dim">(보고서 내용 없음)</span>'}</div></div>
+    <div class="ap-btns"><button class="ghost-btn" id="rpOpen">보고서 보기</button><button class="primary" id="rpOk">확인</button></div>`;
+  $('#rpOpen').onclick = () => openTask(t.id);
+  $('#rpOk').onclick = () => api('POST', `/api/tasks/${t.id}/report-seen`).catch((e) => toast(e.message, 'err'));
 }
 
 function openApprovalList() {
   const list = waitingTasks();
+  const decided = S.tasks.flatMap((t) => (t.approvals || []).filter((a) => a.state).map((a) => ({ ...a, t })))
+    .sort((a, b) => String(b.decidedAt).localeCompare(String(a.decidedAt))).slice(0, 10);
   const box = modal(`<h3>승인 대기 목록</h3>${list.length ? list.map((t) => `
     <div class="out"><span class="task-id">${t.id}</span> <b>${esc(t.title)}</b> <span class="dim">${esc((project(t.projectId) || {}).name || '')} · ${elapsed(t.approval && t.approval.requestedAt)} 전</span>
-    \n${esc(approvalText(t))}\n<div class="foot" style="margin-top:6px"><button class="danger" data-rej="${t.id}">반려</button><button class="approve" data-ok="${t.id}">승인</button></div></div>`).join('')
-    : '<div class="empty">승인 대기 중인 업무가 없어요</div>'}<div class="foot"><button class="ghost-btn" data-close>닫기</button></div>`);
+    \n${esc(approvalText(t))}\n<div class="foot" style="margin-top:6px"><input data-cm="${t.id}" placeholder="코멘트 · 반려 사유 (선택)" maxlength="500" style="flex:1"><button class="danger" data-rej="${t.id}">반려</button><button class="approve" data-ok="${t.id}">승인</button></div></div>`).join('')
+    : '<div class="empty">승인 대기 중인 업무가 없어요</div>'}
+    ${decided.length ? `<h4>최근 결정</h4>${decided.map((a) => `<div class="ap-row"><span class="task-id">${a.t.id}</span> ${esc(a.t.title)} <span class="st ${a.state === 'approved' ? 'done' : 'needs_decision'}">${APPROVAL_KO[a.state]}</span> <span class="dim">${hhmm(a.decidedAt)}</span> ${a.comment ? `· ${esc(a.comment)}` : ''}</div>`).join('')}` : ''}
+    <div class="foot"><button class="ghost-btn" data-close>닫기</button></div>`);
   box.onclick = async (e) => {
     const b = e.target.closest('button');
     if (!b || (!b.dataset.ok && !b.dataset.rej)) return;
+    const id = b.dataset.ok || b.dataset.rej;
+    const cm = (box.querySelector(`[data-cm="${id}"]`) || {}).value || '';
     try {
-      if (b.dataset.ok) await approve(b.dataset.ok);
-      else await reject(b.dataset.rej);
+      if (b.dataset.ok) await approve(id, cm.trim());
+      else if (!(await reject(id, cm.trim()))) return;
       setTimeout(openApprovalList, 300);
     } catch (err) {
       toast(err.message, 'err');
@@ -1247,6 +1309,7 @@ function connect() {
         office.setTasks(S.tasks);
         renderHeader();
         renderApproval();
+        renderReportCard();
         if (ev.task.status === 'needs_decision') toast(`${ev.task.id} 판단 필요: ${ev.task.decision && ev.task.decision.reason}`, 'warn');
         if (ev.task.status === 'done') toast(`${ev.task.id} 완료`);
         break;
