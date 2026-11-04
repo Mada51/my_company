@@ -171,7 +171,7 @@ function buildEnv(...layers) {
 }
 
 class ClaudeRunner {
-  // envFn: 실행할 때마다 부르는 함수 (사용 중인 Claude 계정의 환경 변수)
+  // envFn: 실행할 때마다 부르는 함수 (사용 중인 AI 계정의 환경 변수)
   // pidFile: 실행 중인 직원 프로세스 목록 (서버 재시작 때 남은 프로세스 정리용)
   constructor({ claudeBin, env = {}, envFn = null, pidFile = null }) {
     this.claudeBin = claudeBin;

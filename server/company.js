@@ -103,8 +103,12 @@ class Company extends EventEmitter {
     this.emit('event', { type, at: new Date().toISOString(), ...data });
   }
 
+  // 쪽지에는 보낸·받은 직원의 재직 기록 ID를 남긴다. 해고된 뒤에도 예전 이름과 "퇴사"로 표시하기 위해서다
   msg(from, to, kind, text, extra = {}) {
-    const line = this.store.addMessage({ from, to, kind, text: String(text || ''), projectId: null, taskId: null, ...extra });
+    const line = this.store.addMessage({
+      from, to, kind, text: String(text || ''), projectId: null, taskId: null,
+      fromSid: this.staffSid(from), toSid: this.staffSid(to), ...extra,
+    });
     this.emit('event', line);
     return line;
   }
@@ -301,6 +305,35 @@ class Company extends EventEmitter {
     }
     if (roles.includes('pm')) Object.assign(out, this.instruct(body, { urgent, newTask, atts, projectId: proj.id }));
     return out;
+  }
+
+  // 재직 기록 ID. 재직 중인 직원만 있고, 처음 쓸 때 만든다 (이름을 바꿔도 같은 기록)
+  staffSid(id) {
+    if (!ROLE_IDS.includes(id) || this.agents.employment(id) === 'vacant') return null;
+    const rec = (this.state.staffRecords ||= { current: {}, list: {} });
+    if (!rec.current[id]) {
+      const sid = this.store.nextId('staff', 'E');
+      rec.current[id] = sid;
+      rec.list[sid] = { role: id, hiredAt: new Date().toISOString() };
+    }
+    return rec.current[id];
+  }
+
+  // 해고: 기록에 해고 시점의 이름·색·캐릭터를 남기고 자리를 비운다
+  retireStaff(id) {
+    const rec = this.state.staffRecords;
+    const sid = rec && rec.current[id];
+    if (!sid) return null;
+    const r = this.config.roles[id];
+    Object.assign(rec.list[sid], { name: r.name, color: r.color, character: r.character ?? 0, gender: r.gender || null, firedAt: new Date().toISOString() });
+    delete rec.current[id];
+    this.store.save();
+    return sid;
+  }
+
+  formerStaff() {
+    const list = (this.state.staffRecords || {}).list || {};
+    return Object.fromEntries(Object.entries(list).filter(([, v]) => v.firedAt));
   }
 
   // 공석·휴가인 직원에게는 빠른 작업·사적 대화를 보내지 않는다
@@ -966,7 +999,12 @@ class Company extends EventEmitter {
           if (t.approval && t.approval.state === 'approved' && t.approval.comment) L.push(`${ceo} 승인 코멘트(꼭 반영): ${t.approval.comment}`);
           if (t.outputs.some((o) => o.role === 'designer' && o.kind === 'work')) L.push('디자인 시안이 있으면 그 파일을 읽고 시안대로 반영해.');
         } else if (st.role === 'designer') {
-          L.push('할 일: 화면·문서 시안(구성, 문구, 색, 배치)을 업무 폴더에 1페이지 이내 Markdown 파일로 남겨. 소스는 고치지 마. 다음 담당이 그대로 따라 만들 수 있게 구체적으로. 답은 결론부터 짧게, 만든 파일 경로 포함.');
+          L.push(
+            '할 일: 화면·문서 시안을 업무 폴더에 1페이지 이내 Markdown 파일로 남겨. 소스는 고치지 마.',
+            '시안 구성: 결론(한 줄) / 대상(바뀌는 화면·파일) / 텍스트 와이어프레임 / 문구 표(위치 | 문구) / 상태별 동작(해당할 때만) / 확인 필요(있을 때만).',
+            '파일 이름·명령·기존 문구는 실제로 읽어서 확인한 것만 써. 없는 것을 지어내지 말고 모르면 "확인 필요"로 적어.',
+            '답은 결론부터 짧게, 만든 파일 경로 포함.',
+          );
         } else {
           L.push('할 일: 처리 결과를 업무 폴더에 1페이지 이내 Markdown 파일로 남겨. 답은 결론부터 짧게, 만든 파일 경로 포함.');
         }

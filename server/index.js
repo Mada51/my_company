@@ -8,7 +8,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const crypto = require('crypto');
-const { ROOT, ROLE_IDS, loadConfig, paths: makePaths } = require('./config');
+const { ROOT, ROLE_IDS, loadConfig, paths: makePaths, readJson } = require('./config');
 const { Store, today } = require('./store');
 const { ClaudeRunner, MockRunner, baseEnv } = require('./runner');
 const { Agents } = require('./agents');
@@ -52,7 +52,10 @@ function createServer({ root = ROOT, mock = false, runner } = {}) {
   if (orphans.length) store.appendEvent({ type: 'orphans_killed', list: orphans });
   const agents = new Agents({ config, store, runner, paths, mode });
   const company = new Company({ config, store, agents, paths, mode });
-  const staff = new Staff({ getConfig: () => config, saveRoles: (roles) => applySettings({ roles }), store, agents, company });
+  const staff = new Staff({
+    getConfig: () => config, saveRoles: (roles) => applySettings({ roles }), store, agents, company,
+    defaults: () => (readJson(path.join(root, 'config.json'), {}).roles || {}),
+  });
 
   let claudeVersion = null; // 정보 페이지용 (설정이 바뀌면 다시 확인)
   const clients = new Set();
@@ -192,7 +195,7 @@ function createServer({ root = ROOT, mock = false, runner } = {}) {
   route('GET', /^\/api\/state$/, () => ({
     mode, app: APP_VERSION, version: SERVER_VERSION, companyName: config.companyName, ceoName: config.ceoName,
     funLLM: config.funLLM !== false, ui: config.ui || {}, account: (publicList(config).find((a) => a.active) || {}).name || null,
-    staff: agents.snapshot(), usageToday: store.state.usage[today()] || null,
+    staff: agents.snapshot(), formerStaff: company.formerStaff(), usageToday: store.state.usage[today()] || null,
     messages: store.state.messages.slice(-200), ...company.snapshot(),
   }));
 
@@ -279,7 +282,7 @@ function createServer({ root = ROOT, mock = false, runner } = {}) {
     return staff.comeBack(id);
   });
 
-  // Claude 계정 (SPEC §11.4)
+  // AI 계정 (SPEC §11.4)
   route('GET', /^\/api\/accounts$/, () => accounts.list());
   route('POST', /^\/api\/accounts$/, async (req) => accounts.add(await readBody(req)));
   route('DELETE', /^\/api\/accounts\/([\w-]+)$/, (req, url, res, [id]) => accounts.remove(id));

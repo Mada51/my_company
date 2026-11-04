@@ -1,6 +1,6 @@
 'use strict';
 // 서버 실행 도우미 (Windows / macOS / Linux 공통)
-//   node server/launcher.js start [--mock]   이전 서버를 끄고 백그라운드로 새로 띄움
+//   node server/launcher.js start [--mock] [--no-open]   이전 서버를 끄고 백그라운드로 새로 띄운 뒤 브라우저를 엶
 //   node server/launcher.js stop             서버와 실행 중인 직원 프로세스 종료
 //   node server/launcher.js status           실행 상태 확인
 
@@ -57,7 +57,19 @@ async function stop({ quiet = false } = {}) {
   console.log(`서버 종료함 (pid ${pid}).`);
 }
 
-async function start(mock) {
+// 서버가 뜨면 기본 브라우저로 화면을 연다 (참고 저장소 방식). --no-open 이면 열지 않음
+function openBrowser(url) {
+  try {
+    const [cmd, args] = process.platform === 'darwin' ? ['open', [url]]
+      : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]]
+        : ['xdg-open', [url]];
+    const c = spawn(cmd, args, { stdio: 'ignore', detached: true, windowsHide: true });
+    c.on('error', () => {});
+    c.unref();
+  } catch {}
+}
+
+async function start(mock, { open = true } = {}) {
   await stop({ quiet: true });
   fs.mkdirSync(LOGS, { recursive: true });
   const out = fs.openSync(path.join(LOGS, 'server.log'), 'a');
@@ -72,6 +84,7 @@ async function start(mock) {
     const h = await request('GET', '/api/health');
     if (h) {
       console.log(`서버 실행됨 (${h.mode}, v${h.app}, pid ${h.pid}) → http://localhost:${port}`);
+      if (open) openBrowser(`http://localhost:${port}`);
       return;
     }
   }
@@ -89,10 +102,10 @@ async function status() {
 }
 
 const cmd = process.argv[2];
-if (cmd === 'start') start(process.argv.includes('--mock'));
+if (cmd === 'start') start(process.argv.includes('--mock'), { open: !process.argv.includes('--no-open') });
 else if (cmd === 'stop') stop();
 else if (cmd === 'status') status();
 else {
-  console.log('사용법: node server/launcher.js start [--mock] | stop | status');
+  console.log('사용법: node server/launcher.js start [--mock] [--no-open] | stop | status');
   process.exitCode = 1;
 }

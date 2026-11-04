@@ -32,7 +32,7 @@
   "maxContextK": 150,
   "funLLM": true,
   "ui": { "idleDelaySec": 25, "bubbleSpeed": "normal", "defaultZoom": 1, "messengerCollapsed": false },
-  "accounts": [{ "id": "default", "name": "기본 계정", "type": "subscription", "configDir": null }],
+  "accounts": [{ "id": "default", "name": "이 PC 로그인", "type": "subscription", "configDir": null }],
   "activeAccount": "default",
   "agentTools": ["Bash", "Read", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"]
 }

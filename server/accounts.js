@@ -1,6 +1,7 @@
 'use strict';
-// Claude 계정 연동 (SPEC §11.4)
-//  - 구독 계정: 계정마다 Claude 설정 폴더(CLAUDE_CONFIG_DIR)를 따로 둔다. 기본 계정은 이 PC의 기본 설정 폴더 그대로.
+// AI 계정 연동 (SPEC §11.4)
+//  - "이 PC 로그인"(id default): 이 PC 터미널에서 로그인한 claude를 그대로 쓴다. 다른 계정처럼 지우고 다시 추가할 수 있다.
+//  - 구독 계정: 계정마다 Claude 설정 폴더(CLAUDE_CONFIG_DIR)를 따로 둔다.
 //  - API 키 계정: ANTHROPIC_API_KEY로 실행. 키는 config.local.json에만 저장하고 화면에는 끝 4자리만 보낸다.
 //  - `사용`으로 고른 계정(activeAccount)으로 모든 실행을 한다.
 // 이 PC에서 검증한 것은 기본 계정뿐이다. 두 번째 계정·API 키·macOS 키체인 분리는 확인 필요(부록 B 14).
@@ -14,11 +15,12 @@ function err(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
-const DEFAULT = { id: 'default', name: '기본 계정', type: 'subscription', configDir: null };
+const DEFAULT = { id: 'default', name: '이 PC 로그인', type: 'subscription', configDir: null };
 
+// 고정된 기본 계정은 없다(참고 저장소 v0.7.0). 목록이 비어 있을 때만 "이 PC 로그인"으로 시작한다
 function accountsOf(config) {
   const list = Array.isArray(config.accounts) && config.accounts.length ? config.accounts : [DEFAULT];
-  return list.some((a) => a.id === 'default') ? list : [DEFAULT, ...list];
+  return list.map((a) => (a.id === 'default' && a.name === '기본 계정' ? { ...a, name: DEFAULT.name } : a));
 }
 
 function activeOf(config) {
@@ -80,6 +82,12 @@ class Accounts {
 
   add({ name, type = 'subscription', apiKey } = {}) {
     const list = accountsOf(this.config);
+    if (type === 'thispc') {
+      // 지운 "이 PC 로그인"을 다시 추가
+      if (list.some((a) => a.id === 'default')) throw err(409, '이 PC 로그인 계정이 이미 있음');
+      this.save({ accounts: [...list, { ...DEFAULT }] });
+      return publicList(this.config).find((x) => x.id === 'default');
+    }
     if (!['subscription', 'apikey'].includes(type)) throw err(400, '계정 종류는 subscription 또는 apikey');
     if (type === 'apikey' && !/^sk-ant-\S{10,}$/.test(String(apiKey || '').trim())) throw err(400, 'API 키 형식이 아님 (sk-ant-…)');
     let n = list.length;
@@ -94,7 +102,6 @@ class Accounts {
 
   remove(id) {
     const a = this.find(id);
-    if (a.id === 'default') throw err(409, '기본 계정은 지울 수 없음');
     if (activeOf(this.config).id === id) throw err(409, '사용 중인 계정은 지울 수 없음. 다른 계정을 먼저 사용할 것');
     this.save({ accounts: accountsOf(this.config).filter((x) => x.id !== id) });
     return { ok: true };

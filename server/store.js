@@ -19,7 +19,8 @@ function emptyState() {
     queue: [],        // 진행 대기 업무 ID (앞에서부터 실행)
     inbox: {},        // roleId -> [받은 쪽지] (다음 실행 때 전달)
     vacation: {},     // roleId -> { since } 휴가 중인 직원 (데이터 초기화로 지우지 않음)
-    counters: { project: 0, task: 0, message: 0 },
+    staffRecords: { current: {}, list: {} }, // 재직 기록: 역할 → 기록 ID, 기록 ID → { role, name, …, firedAt }
+    counters: { project: 0, task: 0, message: 0, staff: 0 },
   };
 }
 

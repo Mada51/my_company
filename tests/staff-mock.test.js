@@ -260,7 +260,7 @@ test('4단계 설정·직원 관리 (MOCK)', async (t) => {
     assert.match(r.data.command, /CLAUDE_CONFIG_DIR=.*auth login/);
     r = await call('POST', '/api/accounts/default/check');
     assert.strictEqual(r.data.ok, true);
-    assert.strictEqual((await call('GET', '/api/state')).data.account, '기본 계정');
+    assert.strictEqual((await call('GET', '/api/state')).data.account, '이 PC 로그인');
   });
 
   await t.test('정보·데이터 초기화는 직원 설정·계정·휴가를 지우지 않음', async () => {

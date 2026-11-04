@@ -44,8 +44,11 @@ function toast(text, kind = '') {
   setTimeout(() => el.remove(), kind === 'err' ? 6000 : 3500);
 }
 
-function who(id) {
+// sid: 쪽지에 남은 재직 기록 ID. 해고된 직원이면 그때 이름과 "(퇴사)"로 보여준다
+function who(id, sid) {
   if (id === 'ceo') return { label: `${S.state.ceoName}님`, color: '#22C55E' };
+  const gone = sid && S.state.formerStaff && S.state.formerStaff[sid];
+  if (gone) return { label: `${(S.staff[id] || {}).title || id} ${gone.name} (퇴사)`, color: gone.color || '#8b90a0', former: true };
   const s = S.staff[id];
   return s ? { label: `${s.title} ${s.name}`, color: s.color } : { label: id, color: '#8b90a0' };
 }
@@ -109,7 +112,7 @@ function renderHeader() {
   $('#approvalBadge').textContent = `승인 대기 ${waiting.length}`;
   const u = st.usageToday;
   $('#usage').textContent = u ? `오늘 ${fmtTokens(u.tokens)} 토큰 · $${u.costUsd.toFixed(2)} · ${u.runs}회` : '오늘 사용 없음';
-  $('#usage').title = `오늘 사용량 · Claude 계정: ${st.account || '-'} (남은 한도는 Claude Code가 알려주지 않아 표시할 수 없음)`;
+  $('#usage').title = `오늘 사용량 · AI 계정: ${st.account || '-'} (남은 한도는 Claude Code가 알려주지 않아 표시할 수 없음)`;
 }
 
 function renderBanners() {
@@ -243,7 +246,7 @@ async function openProjectDelete(p) {
 }
 
 // ------------------------------------------------------------------ 설정 창 (SPEC §11): 6페이지, 페이지마다 저장
-const SETTING_PAGES = [['basic', '기본 설정'], ['staff', '직원 설정'], ['models', '모델 설정'], ['accounts', 'Claude 계정'], ['ui', 'UI 설정'], ['info', '정보']];
+const SETTING_PAGES = [['basic', '기본 설정'], ['staff', '직원 설정'], ['models', '모델 설정'], ['accounts', 'AI 계정'], ['ui', 'UI 설정'], ['info', '정보']];
 const COLOR_NAMES = { '#D9706A': '코랄', '#CF7A50': '피치', '#A8862A': '머스타드', '#579970': '세이지', '#3A9A90': '민트', '#4F94D4': '스카이', '#8A7BD6': '라벤더', '#B06FC4': '라일락', '#D46A92': '로즈', '#6F86A6': '슬레이트' };
 const MODEL_CHOICES = ['sonnet', 'opus', 'haiku'];
 let settingsPage = 'basic';
@@ -323,7 +326,7 @@ const SETTINGS_RENDER = {
       <p class="dim">설정은 이 PC 전용(config.local.json)으로 저장되고, 다음 작업부터 바로 적용돼요.</p>
       <div class="foot"><button class="primary" id="sSave">저장</button></div>
       <div class="danger-zone"><h4>데이터 초기화</h4>
-        <p class="dim">설정, 직원 설정, Claude 계정은 지워지지 않아요.${S.state.mode === 'mock' ? ' 지금은 MOCK 모드라 MOCK 기록만 지워져요.' : ''}</p>
+        <p class="dim">설정, 직원 설정, AI 계정은 지워지지 않아요.${S.state.mode === 'mock' ? ' 지금은 MOCK 모드라 MOCK 기록만 지워져요.' : ''}</p>
         <label><input type="checkbox" data-w="tasks" checked> 업무 기록 <span class="dim">업무 목록, 사내 메신저 기록, 직원 활동 기록</span></label>
         <label><input type="checkbox" data-w="memory" checked> 직원 기억 <span class="dim">업무 대화와 사적 대화 기억</span></label>
         <label><input type="checkbox" data-w="outputs" checked> 업무 산출물 <span class="dim">shared/, roles/*/outputs/ 안의 파일 (첨부 포함)</span></label>
@@ -481,15 +484,16 @@ const SETTINGS_RENDER = {
 
   async accounts(body) {
     const list = await api('GET', '/api/accounts');
-    body.innerHTML = `<h3>Claude 계정</h3>
-      <p class="dim">고른 계정(사용 중)으로 모든 작업을 실행해요. 기본 계정은 이 PC에 로그인된 Claude이고, 추가한 구독 계정은 계정마다 설정 폴더를 따로 써요.</p>
+    body.innerHTML = `<h3>AI 계정</h3>
+      <p class="dim">고른 계정(사용 중)으로 업무·사적 대화·놀이 대사를 모두 실행해요. "이 PC 로그인"은 이 PC 터미널에서 로그인한 Claude 그대로이고, 추가한 구독 계정은 계정마다 설정 폴더를 따로 써요. 사용 중인 계정만 빼고 모두 지울 수 있어요.</p>
       ${list.map((a) => `<div class="acct ${a.active ? 'on' : ''}" data-id="${esc(a.id)}">
         <div><b>${esc(a.name)}</b> <span class="dim">${a.type === 'apikey' ? `API 키 ${esc(a.apiKeyHint || '')}` : '구독 로그인'}</span> ${a.active ? '<span class="badge">사용 중</span>' : ''}</div>
         <div class="acct-btns">${a.active ? '' : '<button class="ghost-btn" data-a="use">사용</button>'}<button class="ghost-btn" data-a="check">연결 확인</button>
           ${a.type === 'subscription' ? '<button class="ghost-btn" data-a="login">로그인 창 열기</button>' : ''}
-          ${a.id === 'default' || a.active ? '' : '<button class="danger" data-a="del">삭제</button>'}</div>
+          ${a.active ? '' : '<button class="danger" data-a="del">삭제</button>'}</div>
         <div class="acct-out dim"></div></div>`).join('')}
       <div class="danger-zone"><h4>계정 추가</h4>
+        ${list.some((a) => a.id === 'default') ? '' : '<div class="row"><label>이 PC 로그인</label><span class="dim">이 PC 터미널에서 로그인한 Claude 그대로</span><button class="ghost-btn" id="aThisPc">다시 추가</button></div>'}
         <div class="row"><label>구독 계정</label><input id="aName" placeholder="이름 (예: 회사 계정)"><button class="ghost-btn" id="aSub">추가</button></div>
         <div class="row"><label>API 키 계정</label><input id="aKName" placeholder="이름"><input id="aKey" type="password" placeholder="sk-ant-… (이 PC의 config.local.json에만 저장)" autocomplete="off"><button class="ghost-btn" id="aKeyAdd">추가</button></div>
         <p class="dim">구독 계정을 추가한 뒤 '로그인 창 열기'로 그 계정에 로그인하고 '연결 확인'을 눌러요.</p></div>`;
@@ -523,6 +527,15 @@ const SETTINGS_RENDER = {
         }
       } catch (err) {
         toast(err.message, 'err');
+      }
+    };
+    if (body.querySelector('#aThisPc')) body.querySelector('#aThisPc').onclick = async () => {
+      try {
+        await api('POST', '/api/accounts', { type: 'thispc' });
+        toast('이 PC 로그인 계정 추가함');
+        SETTINGS_RENDER.accounts(body);
+      } catch (e) {
+        toast(e.message, 'err');
       }
     };
     body.querySelector('#aSub').onclick = async () => {
@@ -776,8 +789,8 @@ function matches(m) {
 }
 
 function msgHtml(m) {
-  const a = who(m.from);
-  const b = who(m.to);
+  const a = who(m.from, m.fromSid);
+  const b = who(m.to, m.toSid);
   const files = (m.attachments || []).map((x) => `<a href="/api/file?path=${encodeURIComponent(x.rel)}" target="_blank" title="${(x.size / 1024).toFixed(0)}KB">📎 ${esc(x.name)}</a>`).join('');
   return `<div class="msg" style="--c:${a.color}"><div class="meta"><span class="who" style="color:${a.color}">${esc(a.label)}</span>→ ${esc(b.label)}
     <span class="kind k-${esc(m.kind)}">${esc(m.kind)}</span>${m.taskId ? `<span class="task-id">${m.taskId}</span>` : ''}<span>${hhmm(m.at)}</span></div>

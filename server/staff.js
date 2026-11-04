@@ -77,7 +77,9 @@ function cleanRolesPatch(config, roles = {}) {
 
 class Staff {
   // saveRoles(patch): config.local.json에 roles 부분을 저장하고 설정을 다시 읽는다
-  constructor({ getConfig, saveRoles, store, agents, company }) {
+  // defaults(): config.json의 역할 기본값 (해고하면 그 자리의 인물 설정을 기본값으로 되돌린다)
+  constructor({ getConfig, saveRoles, store, agents, company, defaults = () => ({}) }) {
+    this.defaults = defaults;
     this.getConfig = getConfig;
     this.saveRoles = saveRoles;
     this.store = store;
@@ -131,9 +133,12 @@ class Staff {
     this.agents.forget(id);
     delete this.store.state.inbox[id];
     delete (this.store.state.vacation ||= {})[id];
-    this.store.save();
-    this.saveRoles({ [id]: { employed: false } });
-    this.company.msg('ceo', id, '메모', `해고: ${label}`);
+    this.company.msg('ceo', id, '메모', `해고: ${label}`); // 해고 쪽지는 해고되는 직원의 기록으로 남긴다
+    this.company.retireStaff(id);
+    const def = this.defaults()[id] || {};
+    const reset = {};
+    for (const k of ['name', 'gender', 'character', 'color', 'toneMemo']) if (def[k] !== undefined) reset[k] = def[k];
+    this.saveRoles({ [id]: { ...reset, employed: false } });
     this.company.staffChanged(id);
     return { ok: true };
   }
