@@ -36,6 +36,22 @@ function contextTokens(u = {}) {
 // 다른 계정(CLAUDE_CONFIG_DIR)이나 지워진 세션을 --resume 하면 나오는 오류
 const SESSION_MISSING_RE = /No conversation found/i;
 
+// 사용 한도: Claude Code 2.1.x는 stream-json에 rate_limit_event를 낸다 (2.1.191에서 확인).
+//   {"type":"rate_limit_event","rate_limit_info":{"status":"allowed|allowed_warning|rejected","resetsAt":<초>,"rateLimitType":"five_hour",...}}
+// 한도에 걸리면 status가 rejected이고 결과는 오류로 끝난다. 이벤트가 없을 때를 대비해 오류 문장·429도 본다.
+const LIMIT_RE = /usage limit reached|hit your (?:usage |session |weekly |monthly )?limit|out of usage credits|rate.?limited/i;
+
+// 실행 결과에 limited / limitResetAt(ms) / rateLimit(마지막 한도 정보)을 채운다
+function detectLimit(result, extraText = '') {
+  const rl = result.rateLimit;
+  const text = `${result.error || ''}\n${result.ok ? '' : result.text || ''}\n${extraText}`;
+  result.limited = !result.ok && !result.stopped
+    && ((rl && rl.status === 'rejected') || result.apiErrorStatus === 429 || LIMIT_RE.test(text));
+  const at = rl && rl.status === 'rejected' && Number(rl.resetsAt);
+  result.limitResetAt = result.limited && at ? (at < 1e12 ? at * 1000 : at) : null;
+  return result;
+}
+
 function sumTokens(u = {}) {
   return (u.input_tokens || 0) + (u.output_tokens || 0) +
     (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
@@ -201,6 +217,7 @@ class ClaudeRunner {
       ok: false, text: '', sessionId: opts.sessionId || null, model: null,
       tokens: 0, costUsd: 0, steps: 0, stopped: null, error: null, mock: false,
       usageEstimated: false, ctx: 0, sessionMissing: false,
+      rateLimit: null, apiErrorStatus: null, limited: false, limitResetAt: null,
     };
     // 중간에 멈춰 result 줄이 없을 때를 대비해 응답 메시지별 사용량을 모아둔다 (같은 메시지가 여러 줄로 나뉘어 옴)
     result._msgUsage = new Map();
@@ -257,6 +274,7 @@ class ClaudeRunner {
           result.error = run.stopped ? null : (stderr.trim() || `claude 종료 코드 ${code}`);
         }
         result.sessionMissing = !!opts.sessionId && !result.ok && SESSION_MISSING_RE.test(`${stderr}\n${result.error || ''}`);
+        if (!result.sessionMissing) detectLimit(result, stderr);
         resolve(result);
       });
     });
@@ -272,7 +290,9 @@ class ClaudeRunner {
     }
     if (ev.session_id) result.sessionId = ev.session_id;
 
-    if (ev.type === 'system' && ev.subtype === 'init') {
+    if (ev.type === 'rate_limit_event' && ev.rate_limit_info) {
+      result.rateLimit = { ...ev.rate_limit_info, at: new Date().toISOString() };
+    } else if (ev.type === 'system' && ev.subtype === 'init') {
       result.model = ev.model;
       run.emit('activity', { kind: 'start', model: ev.model, sessionId: ev.session_id });
     } else if (ev.type === 'assistant' && ev.message) {
@@ -309,6 +329,7 @@ class ClaudeRunner {
       result.tokens = sumTokens(ev.usage);
       result.turns = ev.num_turns;
       result.ok = !ev.is_error;
+      if (ev.api_error_status) result.apiErrorStatus = ev.api_error_status;
       if (ev.is_error) result.error = ev.result || ev.subtype;
       if (ev.subtype === 'error_max_turns') result.stopped = 'step_limit';
     }
@@ -348,4 +369,4 @@ class MockRunner {
   }
 }
 
-module.exports = { contextTokens, SESSION_MISSING_RE, ClaudeRunner, MockRunner, ChildList, killTree, buildEnv, baseEnv, GUARD_MARK };
+module.exports = { contextTokens, detectLimit, SESSION_MISSING_RE, ClaudeRunner, MockRunner, ChildList, killTree, buildEnv, baseEnv, GUARD_MARK };

@@ -24,7 +24,7 @@ const APP_VERSION = (() => {
   try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version; } catch { return '0.0.0'; }
 })();
 // 화면-서버 호환 번호: 화면 파일과 서버 파일이 같은 시점 것인지 확인용. web/app.js의 CLIENT_VERSION과 맞출 것
-const SERVER_VERSION = 4;
+const SERVER_VERSION = 5;
 
 const MAX_UPLOAD = 50 * 1024 * 1024;
 
@@ -258,6 +258,7 @@ function createServer({ root = ROOT, mock = false, runner } = {}) {
   route('POST', /^\/api\/tasks\/(T-\d+)\/complete$/, (req, url, res, [id]) => company.complete(id));
   route('POST', /^\/api\/tasks\/(T-\d+)\/cancel$/, (req, url, res, [id]) => company.cancel(id));
   route('POST', /^\/api\/tasks\/(T-\d+)\/report-seen$/, (req, url, res, [id]) => company.markReportSeen(id));
+  route('POST', /^\/api\/tasks\/(T-\d+)\/undo$/, (req, url, res, [id]) => company.undoChanges(id));
 
   // 직원 (검증용 직접 지시 포함)
   route('POST', /^\/api\/agents\/([a-z]+)\/(ask|stop|reset-memory)$/, async (req, url, res, [id, action]) => {

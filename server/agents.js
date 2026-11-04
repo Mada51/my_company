@@ -182,12 +182,15 @@ class Agents extends EventEmitter {
     }
     staff.lastActiveAt = new Date().toISOString();
     this.store.addUsage(id, { tokens: res.tokens, costUsd: res.costUsd });
-    // 이어갈 대화가 없어 새 대화로 다시 할 실행은 오류로 보이지 않게 한다
-    this._setStatus(id, res.error && !res.stopped && !res.sessionMissing ? 'error' : 'idle');
+    // 마지막으로 받은 사용 한도 정보 (헤더 표시, 한도 대기 판단용)
+    if (res.rateLimit) this.store.state.rateLimit = res.rateLimit;
+    // 이어갈 대화가 없어 새 대화로 다시 할 실행, 사용 한도에 걸린 실행은 직원 오류로 보이지 않게 한다
+    this._setStatus(id, res.error && !res.stopped && !res.sessionMissing && !res.limited ? 'error' : 'idle');
     this._emit('run_done', {
       role: id, chat, ok: res.ok, mock: res.mock, model: res.model, sessionId: res.sessionId, ctx: res.ctx || 0,
       tokens: res.tokens, costUsd: res.costUsd, usageEstimated: !!res.usageEstimated, steps: res.steps, stopped: res.stopped,
       error: res.error, text: res.text, retrying: !!res.sessionMissing,
+      limited: !!res.limited, limitResetAt: res.limitResetAt || null,
     });
     return res;
   }

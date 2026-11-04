@@ -2,7 +2,7 @@
 // 화면 전체: 상태·실시간 이벤트, 헤더(프로젝트·업무·승인·사용량), 대시보드, 사내 메신저, 채팅 입력, 승인 카드,
 // 업무 목록, 직원 상세 패널, 설정 창(6페이지).
 
-const CLIENT_VERSION = 4; // server/index.js의 SERVER_VERSION과 맞출 것
+const CLIENT_VERSION = 5; // server/index.js의 SERVER_VERSION과 맞출 것
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const store = {
@@ -12,12 +12,12 @@ const store = {
 
 const TAGS = ['요청', '보고', '메모', '잡담', '빠른 작업', '승인'];
 const STATUS_KO = { idle: '대기', thinking: '생각 중', working: '작업 중', chatting: '잡담 중', error: '오류' };
-const TASK_KO = { queued: '대기', running: '진행 중', paused: '일시 정지', waiting_approval: '승인 대기', needs_decision: '판단 필요', interrupted: '중단됨', vacation_wait: '휴가 대기', done: '완료', cancelled: '취소됨' };
+const TASK_KO = { queued: '대기', running: '진행 중', paused: '일시 정지', waiting_approval: '승인 대기', needs_decision: '판단 필요', interrupted: '중단됨', vacation_wait: '휴가 대기', limit_wait: '한도 대기', done: '완료', cancelled: '취소됨' };
 const STAGE_KO = { plan: '계획', approval: '승인', report: '보고', review: '검토', test: '테스트', skip: '건너뜀' };
 const EMP_KO = { employed: '재직', vacation: '휴가', vacant: '공석' };
 const ACT_KO = { read: '파일 읽기', edit: '코드 수정', command: '명령 실행', tool: '도구', blocked: '차단' };
 const TOOL_KINDS = new Set(Object.keys(ACT_KO));
-const OPEN_TASK = new Set(['queued', 'running', 'paused', 'waiting_approval', 'needs_decision', 'interrupted', 'vacation_wait']);
+const OPEN_TASK = new Set(['queued', 'running', 'paused', 'waiting_approval', 'needs_decision', 'interrupted', 'vacation_wait', 'limit_wait']);
 const MAX_FILES = 10;
 const MAX_SIZE = 50 * 1024 * 1024;
 
@@ -43,6 +43,63 @@ function toast(text, kind = '') {
   $('#toasts').append(el);
   setTimeout(() => el.remove(), kind === 'err' ? 6000 : 3500);
 }
+
+// ------------------------------------------------------------------ 알림 (승인 요청·판단 필요·한도 대기·완료)
+// 소리는 Web Audio로 직접 만든다(파일 없음). 브라우저 알림은 다른 창을 보고 있을 때만 띄운다.
+// 소리·알림 권한은 사용자가 화면을 한 번 누른 뒤에야 쓸 수 있어서 첫 클릭 때 준비한다.
+const NOTIFY = {
+  waiting_approval: { title: '승인 요청', tone: [660, 880] },
+  needs_decision: { title: '판단 필요', tone: [520, 390] },
+  limit_wait: { title: '사용 한도 대기', tone: [520, 390] },
+  done: { title: '완료 보고', tone: [523, 659, 784] },
+};
+let audioCtx = null;
+document.addEventListener('pointerdown', () => {
+  const u = (S.state && S.state.ui) || {};
+  try { audioCtx ||= new AudioContext(); } catch {}
+  if (u.notifyDesktop !== false && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
+}, { once: true });
+
+function beep(tones) {
+  if (!audioCtx) return;
+  if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  const t0 = audioCtx.currentTime;
+  tones.forEach((f, i) => {
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.type = 'sine';
+    o.frequency.value = f;
+    const at = t0 + i * 0.13;
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.exponentialRampToValueAtTime(0.18, at + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + 0.22);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(at);
+    o.stop(at + 0.25);
+  });
+}
+
+function notifyTask(t) {
+  const n = NOTIFY[t.status];
+  if (!n) return;
+  const u = S.state.ui || {};
+  if (u.notifySound !== false) beep(n.tone);
+  if (u.notifyDesktop === false || !('Notification' in window) || Notification.permission !== 'granted') return;
+  if (!document.hidden && document.hasFocus()) return;
+  const body = t.status === 'done' ? `${t.id} ${t.title}` : `${t.id} ${t.title}${t.decision ? `\n${t.decision.reason}` : ''}`;
+  try {
+    const note = new Notification(`${S.state.companyName} · ${n.title}`, { body: body.slice(0, 180), tag: `${t.id}:${t.status}`, icon: 'logo.svg' });
+    note.onclick = () => {
+      window.focus();
+      openTask(t.id);
+      note.close();
+    };
+  } catch {}
+}
+
+// 대표가 볼 일이 남은 업무 수 (탭 제목 앞에 표시)
+const attentionCount = () => S.tasks.filter((t) => ['waiting_approval', 'needs_decision', 'limit_wait'].includes(t.status)
+  || (t.status === 'done' && t.reportSeen === false)).length;
 
 // sid: 쪽지에 남은 재직 기록 ID. 해고된 직원이면 그때 이름과 "(퇴사)"로 보여준다
 function who(id, sid) {
@@ -96,7 +153,8 @@ function scheduleState() {
 function renderHeader() {
   const st = S.state;
   $('#company').textContent = st.companyName;
-  document.title = st.companyName;
+  const att = attentionCount();
+  document.title = att ? `(${att}) ${st.companyName}` : st.companyName;
   $('#ver').textContent = `v${st.app}`;
   $('#mode').textContent = st.mode === 'mock' ? 'MOCK 모드' : '';
   const p = project(S.activeProjectId);
@@ -105,14 +163,23 @@ function renderHeader() {
   const n = (f) => S.tasks.filter(f).length;
   const running = n((t) => ['running', 'queued', 'paused'].includes(t.status));
   const decide = n((t) => ['needs_decision', 'interrupted'].includes(t.status));
-  const vac = n((t) => t.status === 'vacation_wait');
+  const vac = n((t) => ['vacation_wait', 'limit_wait'].includes(t.status));
   const waiting = S.tasks.filter((t) => t.status === 'waiting_approval');
-  $('#taskChip').textContent = `업무 진행 ${running}${decide ? ` · 판단 필요 ${decide}` : ''}${vac ? ` · 휴가 대기 ${vac}` : ''} · 전체 ${S.tasks.length}`;
+  $('#taskChip').textContent = `업무 진행 ${running}${decide ? ` · 판단 필요 ${decide}` : ''}${vac ? ` · 대기 ${vac}` : ''} · 전체 ${S.tasks.length}`;
   $('#approvalBadge').classList.toggle('hidden', !waiting.length);
   $('#approvalBadge').textContent = `승인 대기 ${waiting.length}`;
   const u = st.usageToday;
   $('#usage').textContent = u ? `오늘 ${fmtTokens(u.tokens)} 토큰 · $${u.costUsd.toFixed(2)} · ${u.runs}회` : '오늘 사용 없음';
-  $('#usage').title = `오늘 사용량 · AI 계정: ${st.account || '-'} (남은 한도는 Claude Code가 알려주지 않아 표시할 수 없음)`;
+  // 사용 한도: Claude Code가 경고·초과일 때만 사용률을 알려준다 (정상일 때는 남은 양을 알 수 없음)
+  const rl = st.rateLimit;
+  const RL_KO = { five_hour: '5시간', seven_day: '주간', seven_day_opus: '주간(Opus)', seven_day_sonnet: '주간(Sonnet)', overage: '추가 사용' };
+  const rlName = rl ? `${RL_KO[rl.rateLimitType] || rl.rateLimitType || ''} 한도` : '';
+  const rlReset = rl && rl.resetsAt ? ` · ${new Date(rl.resetsAt * (rl.resetsAt < 1e12 ? 1000 : 1)).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 초기화` : '';
+  const rlText = !rl ? '' : rl.status === 'rejected' ? ` · ${rlName} 초과` : rl.status === 'allowed_warning' ? ` · ${rlName}${rl.utilization ? ` ${Math.round(rl.utilization * 100)}%` : ' 경고'}` : '';
+  $('#usage').textContent += rlText;
+  $('#usage').classList.toggle('warn', !!rlText);
+  $('#usage').title = `오늘 사용량 · AI 계정: ${st.account || '-'}${rl ? `\n${rlName}: ${rl.status === 'allowed' ? '정상' : rl.status === 'allowed_warning' ? '경고' : '초과'}${rlReset}` : ''}`
+    + '\n(남은 양은 경고·초과일 때만 Claude Code가 알려줌)';
 }
 
 function renderBanners() {
@@ -120,10 +187,14 @@ function renderBanners() {
   if (S.linkDown) b.push('<div class="banner red">서버와 실시간 연결이 끊겼어요. 다시 연결하는 중… 서버를 껐다면 start.sh / start.bat으로 켜세요. 연결되면 화면을 새 상태로 맞춰요.</div>');
   if (S.versionMismatch) b.push(`<div class="banner red">화면과 서버 버전이 달라요 (화면 ${CLIENT_VERSION} / 서버 ${S.versionMismatch}). 서버를 다시 실행(start.sh / start.bat)한 뒤 새로고침하세요.</div>`);
   const pr = S.state.projectRoot;
+  const lim = S.state.limit;
+  if (lim) b.push(`<div class="banner warn">사용 한도에 걸려 ${hhmm(lim.until)}까지 기다려요. 그때 ${esc(lim.taskId)}을(를) 멈춘 단계부터 자동으로 이어서 진행하고, 그동안 새 단계는 시작하지 않아요. <button class="ghost-btn" data-limit-retry>지금 다시 시도</button></div>`);
   if (pr && !pr.ok) b.push(`<div class="banner warn">${esc(pr.reason)} 경로를 지정하기 전까지 업무는 진행되지 않아요. <button class="ghost-btn" data-open-settings>설정 열기</button></div>`);
   $('#banners').innerHTML = b.join('');
   const btn = $('#banners [data-open-settings]');
   if (btn) btn.onclick = () => openSettings('basic');
+  const retry = $('#banners [data-limit-retry]');
+  if (retry) retry.onclick = () => api('POST', `/api/tasks/${lim.taskId}/resume`).then(() => toast('다시 시도함')).catch((e) => toast(e.message, 'err'));
 }
 
 // ------------------------------------------------------------------ 프로젝트
@@ -208,10 +279,16 @@ function openProjectForm(p) {
     <div class="row"><label>참고 경로</label><input id="pfRef" value="${esc(p ? p.refPath : '')}" placeholder="실제 코드·문서를 읽을 폴더 (비워도 됨)"><button class="ghost-btn" id="pfPick">경로 확인</button></div>
     <div class="dirs"></div>
     <div class="row"><label>산출물 폴더</label><span class="dim">shared/${p ? p.id : '새 프로젝트 번호'}/ (항상 여기에 저장)</span></div>
+    <div class="row top"><label>프로젝트 소개</label><textarea id="pfIntro" rows="3" maxlength="1000" placeholder="무엇을 만드는 프로젝트인지, 꼭 지킬 것 (직원 지시문마다 들어가요)">${esc(p ? p.intro || '' : '')}</textarea></div>
+    <div class="row top"><label>프로젝트 메모</label><textarea id="pfMemo" rows="6" maxlength="3000" placeholder="업무가 끝날 때 총괄이 '알아둘 것'을 덧붙여요. 직접 고치거나 지워도 돼요">${esc(p ? p.memo || '' : '')}</textarea></div>
+    <div class="row"><label></label><span class="dim">소개 1000자, 메모 3000자까지. 메모가 넘치면 오래된 줄부터 지워요.</span></div>
     <div class="foot"><button class="ghost-btn" data-close>취소</button><button class="primary" id="pfSave">저장</button></div>`);
   box.querySelector('#pfPick').onclick = () => pathPicker(box, box.querySelector('#pfRef'));
   box.querySelector('#pfSave').onclick = async () => {
-    const body = { name: box.querySelector('#pfName').value, refPath: box.querySelector('#pfRef').value.trim() };
+    const body = {
+      name: box.querySelector('#pfName').value, refPath: box.querySelector('#pfRef').value.trim(),
+      intro: box.querySelector('#pfIntro').value, memo: box.querySelector('#pfMemo').value,
+    };
     try {
       if (p) await api('PUT', `/api/projects/${p.id}`, body);
       else {
@@ -568,14 +645,25 @@ const SETTINGS_RENDER = {
       <div class="row"><label>메신저</label><label class="check"><input type="checkbox" id="uCol" ${u.messengerCollapsed ? 'checked' : ''}> 좌측 패널을 접힌 채로 시작</label></div>
       <div class="row"><label>말풍선 넘김</label><select id="uSpeed">${[['slow', '느리게'], ['normal', '보통'], ['fast', '빠르게']].map(([v, l]) => `<option value="${v}" ${u.bubbleSpeed === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="row"><label>기본 확대</label><select id="uZoom">${[0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3].map((z) => `<option value="${z}" ${Number(u.defaultZoom || 1) === z ? 'selected' : ''}>${z}배</option>`).join('')}</select><span class="dim">'맞춤' 버튼을 누르면 이 배율로</span></div>
+      <div class="row"><label>알림 소리</label><label class="check"><input type="checkbox" id="uSound" ${u.notifySound !== false ? 'checked' : ''}> 승인 요청·판단 필요·완료 때 짧은 소리</label><button class="ghost-btn" id="uTest">들어보기</button></div>
+      <div class="row"><label>브라우저 알림</label><label class="check"><input type="checkbox" id="uDesk" ${u.notifyDesktop !== false ? 'checked' : ''}> 다른 창을 보고 있을 때 알림</label><span class="dim" id="uPerm"></span></div>
       <div class="row"><label>자유 시간까지</label><input type="number" id="uIdle" min="5" max="600" value="${u.idleDelaySec || 25}" class="num"> 초 <span class="dim">일이 끝나고 돌아다니기 시작할 때까지</span></div>
       <div class="foot"><button class="primary" id="uSave">저장</button></div>`;
+    const perm = body.querySelector('#uPerm');
+    perm.textContent = !('Notification' in window) ? '이 브라우저는 알림을 지원하지 않음'
+      : Notification.permission === 'denied' ? '브라우저에서 알림이 차단됨 (주소창 왼쪽 사이트 설정에서 허용)' : Notification.permission === 'granted' ? '허용됨' : '저장하면 허용 여부를 물어요';
+    body.querySelector('#uTest').onclick = () => {
+      try { audioCtx ||= new AudioContext(); } catch {}
+      beep(NOTIFY.waiting_approval.tone);
+    };
     body.querySelector('#uSave').onclick = async () => {
       try {
         await saveSettings({ ui: {
           messengerCollapsed: body.querySelector('#uCol').checked, bubbleSpeed: body.querySelector('#uSpeed').value,
           defaultZoom: Number(body.querySelector('#uZoom').value), idleDelaySec: Number(body.querySelector('#uIdle').value),
+          notifySound: body.querySelector('#uSound').checked, notifyDesktop: body.querySelector('#uDesk').checked,
         } });
+        if (body.querySelector('#uDesk').checked && 'Notification' in window && Notification.permission === 'default') await Notification.requestPermission();
       } catch (e) {
         toast(e.message, 'err');
       }
@@ -599,6 +687,24 @@ const SETTINGS_RENDER = {
 $('#settingsBtn').onclick = openSettings;
 
 // ------------------------------------------------------------------ 업무 목록·승인
+// 바뀐 파일 목록 (서버가 git으로 확인한 것). short: 완료 보고 카드용 한 줄
+const CH_KO = { M: '수정', A: '추가', D: '삭제', T: '형식', C: '복사', R: '이름' };
+function changesHtml(t, short = false) {
+  const ch = t.changes;
+  if (!ch) return '';
+  if (!ch.available) return short ? '' : `<p class="dim">변경 기록 없음: ${esc(ch.reason)}</p>`;
+  if (ch.error) return `<p class="dim">${esc(ch.error)}</p>`;
+  if (short) {
+    if (!ch.count) return '<div class="ch-line dim">바뀐 파일 없음</div>';
+    const names = ch.files.slice(0, 4).map((f) => f.path.split('/').pop()).join(', ');
+    return `<div class="ch-line">바뀐 파일 ${ch.count}개: ${esc(names)}${ch.count > 4 ? ' …' : ''}${ch.undoneAt ? ' <span class="dim">(되돌림)</span>' : ''}</div>`;
+  }
+  if (!ch.count) return '<p><b>바뀐 파일</b> <span class="dim">없음 (git 기준)</span></p>';
+  return `<p><b>바뀐 파일 ${ch.count}개</b> <span class="dim">git 기준</span>${ch.undoneAt ? ` <span class="st cancelled">되돌림 ${hhmm(ch.undoneAt)}</span>` : ''}
+    ${ch.patchPath ? ` <a href="/api/file?path=${encodeURIComponent(ch.patchPath)}" target="_blank">패치 파일</a>` : ''}</p>
+    <div class="ch-files">${ch.files.map((f) => `<div><span class="ch-st ${esc(f.status[0])}">${CH_KO[f.status[0]] || esc(f.status)}</span> ${esc(f.path)}</div>`).join('')}${ch.count > ch.files.length ? `<div class="dim">외 ${ch.count - ch.files.length}개</div>` : ''}</div>`;
+}
+
 function flowChips(t) {
   return `<div class="flow">${t.flow.map((f, i) => {
     const [kind, role, skip] = f.split(':');
@@ -635,10 +741,14 @@ async function openTask(id) {
     ${t.instructions.length ? `<p><b>추가 지시</b><br>${t.instructions.map((x) => esc(x.text)).join('<br>')}</p>` : ''}
     ${t.attachments.length ? `<p><b>첨부</b> ${t.attachments.map((a) => `<a href="/api/file?path=${encodeURIComponent(a.rel)}" target="_blank">${esc(a.name)}</a>`).join(' ')}</p>` : ''}
     <p><b>단계별 결과</b></p>${t.outputs.filter((o) => o.kind !== 'plan').map((o) => `<div class="out"><b style="color:${who(o.role).color}">${esc(o.kind === 'skip' ? (S.staff[o.role] || {}).title : who(o.role).label)}</b> · ${STAGE_KO[o.kind] || '작업'}\n${esc(o.text)}</div>`).join('') || '<div class="dim">아직 없음</div>'}
+    ${changesHtml(t)}
+    ${t.patch ? `<details class="patch"><summary>변경 내용 보기</summary><pre>${esc(t.patch)}</pre></details>` : ''}
     ${t.report ? `<p><b>최종 보고서</b> <span class="dim">shared/${esc(t.reportPath)}</span></p><pre class="report">${esc(t.report)}</pre>` : ''}
     <div class="foot">
+      ${t.changes && t.changes.count && !t.changes.undoneAt && !['queued', 'running'].includes(t.status) ? '<button class="danger" id="tUndo" title="이 업무에서 개발이 바꾼 파일을 바꾸기 전으로 되돌립니다">이 업무 되돌리기</button>' : ''}
       ${['done', 'cancelled'].includes(t.status) ? '' : '<button class="danger" id="tCancel" title="업무를 그만둡니다">취소</button><button class="ghost-btn" id="tComplete" title="최종 보고가 오지 않아 멈춘 업무를 직접 끝냅니다">완료 처리</button>'}
       ${['interrupted', 'needs_decision'].includes(t.status) ? '<button class="ghost-btn" id="tResume">그대로 이어서 진행</button>' : ''}
+      ${t.status === 'limit_wait' ? '<button class="ghost-btn" id="tResume" title="계정을 바꿨거나 한도가 먼저 풀렸을 때">지금 다시 시도</button>' : ''}
       ${t.status === 'waiting_approval' ? '<input id="tComment" placeholder="코멘트 · 반려 사유 (선택)" maxlength="500" style="flex:1"><button class="danger" id="tReject">반려</button><button class="approve" id="tApprove">승인</button>' : ''}
       <button class="ghost-btn" id="tBack">목록</button><button class="ghost-btn" data-close>닫기</button></div>`);
   box.querySelector('#tBack').onclick = openTaskList;
@@ -651,6 +761,7 @@ async function openTask(id) {
   }, '4초 안에 한 번 더');
   twice('#tCancel', 'cancel', `${id} 취소함`);
   twice('#tComplete', 'complete', `${id} 완료 처리함`);
+  twice('#tUndo', 'undo', `${id} 변경을 되돌림`);
   if (t.status === 'done' && t.reportSeen === false) api('POST', `/api/tasks/${id}/report-seen`).catch(() => {});
   const cm = () => (box.querySelector('#tComment') || {}).value?.trim() || '';
   act('#tApprove', () => approve(id, cm()));
@@ -715,7 +826,7 @@ async function renderReportCard() {
     return;
   }
   const t = list[0];
-  const key = `${t.id}:${list.length}`;
+  const key = `${t.id}:${list.length}:${t.changes ? `${t.changes.count}:${t.changes.undoneAt}` : ''}`;
   if (card.dataset.key === key) return;
   card.dataset.key = key;
   if (!reportCache[t.id]) {
@@ -723,7 +834,7 @@ async function renderReportCard() {
   }
   const body = reportCache[t.id].replace(/^#.*\n+/, '').trim();
   card.innerHTML = `<div class="body"><b>완료 보고</b> <span class="task-id">${t.id}</span> ${esc(t.title)}${t.manualComplete ? ' <span class="dim">(직접 완료 처리)</span>' : ''}${list.length > 1 ? ` <span class="dim">외 ${list.length - 1}건</span>` : ''}
-    <div class="rp-text">${esc(body.slice(0, 800)) || '<span class="dim">(보고서 내용 없음)</span>'}</div></div>
+    <div class="rp-text">${esc(body.slice(0, 800)) || '<span class="dim">(보고서 내용 없음)</span>'}</div>${changesHtml(t, true)}</div>
     <div class="ap-btns"><button class="ghost-btn" id="rpOpen">보고서 보기</button><button class="primary" id="rpOk">확인</button></div>`;
   $('#rpOpen').onclick = () => openTask(t.id);
   $('#rpOk').onclick = () => api('POST', `/api/tasks/${t.id}/report-seen`).catch((e) => toast(e.message, 'err'));
@@ -1183,6 +1294,7 @@ function renderDashboard() {
     t.retries && t.retries.test > 0 ? `<span class="flag fail">테스트 실패 ${t.retries.test}</span>` : '',
     t.status === 'needs_decision' ? '<span class="flag fail">판단 필요</span>' : '',
     t.status === 'vacation_wait' ? `<span class="flag appr">휴가 대기: ${esc(who(t.waitingFor).label)}</span>` : '',
+    t.status === 'limit_wait' ? `<span class="flag appr">한도 대기 ~${hhmm(t.waitUntil)}</span>` : '',
   ].join('');
   const nowDoing = (s) => {
     if (s.employment === 'vacation' && s.vacationState === 'leaving') return '휴가 가는 중 (하던 일을 마치면 떠남)';
@@ -1305,7 +1417,8 @@ function connect() {
         break;
       }
       case 'run_done':
-        if (ev.error && !ev.stopped && !ev.retrying) toast(`${who(ev.role).label} 실행 오류: ${String(ev.error).slice(0, 160)}`, 'err');
+        if (ev.limited) toast(`${who(ev.role).label}: 사용 한도에 걸림${ev.limitResetAt ? ` (${hhmm(new Date(ev.limitResetAt).toISOString())} 이후 풀림)` : ''}`, 'warn');
+        else if (ev.error && !ev.stopped && !ev.retrying) toast(`${who(ev.role).label} 실행 오류: ${String(ev.error).slice(0, 160)}`, 'err');
         scheduleState();
         break;
       case 'message':
@@ -1323,8 +1436,10 @@ function connect() {
         break;
       case 'task': {
         const i = S.tasks.findIndex((t) => t.id === ev.task.id);
+        const prev = i === -1 ? null : S.tasks[i].status;
         if (i === -1) S.tasks.push(ev.task);
         else S.tasks[i] = ev.task;
+        if (prev !== ev.task.status && (ev.task.status !== 'done' || ev.task.reportSeen === false)) notifyTask(ev.task);
         office.setTasks(S.tasks);
         renderHeader();
         renderApproval();
@@ -1338,6 +1453,9 @@ function connect() {
         S.activeProjectId = ev.activeProjectId;
         renderHeader();
         renderScope();
+        break;
+      case 'limit':
+        scheduleState();
         break;
       case 'settings':
       case 'staff':

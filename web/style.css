@@ -131,6 +131,8 @@ input, select, textarea { font: inherit; color: var(--fg); background: var(--pan
 .modal-box .row { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
 .modal-box .row label { width: 90px; color: var(--dim); }
 .modal-box .row input { flex: 1; }
+.modal-box .row.top { align-items: flex-start; }
+.modal-box .row textarea { flex: 1; resize: vertical; min-height: 54px; }
 .modal-box .foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .dirs { display: flex; flex-wrap: wrap; gap: 4px; max-height: 140px; overflow: auto; margin: 4px 0 0 98px; }
 .dirs button { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 8px; font-size: 12px; }
@@ -239,3 +241,13 @@ button[disabled] { opacity: .45; cursor: not-allowed; }
 .ap-btns { display: flex; gap: 6px; justify-content: flex-end; flex: none; }
 .ap-hist { display: flex; flex-direction: column; gap: 3px; font-size: 13px; margin-bottom: 8px; }
 .ap-row { font-size: 13px; padding: 3px 0; border-bottom: 1px solid var(--line); }
+
+/* 바뀐 파일 (업무 변경 기록) */
+.ch-files { font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; max-height: 180px; overflow: auto; }
+.ch-st { display: inline-block; min-width: 30px; font-size: 11px; padding: 0 4px; border-radius: 4px; text-align: center; background: var(--line); }
+.ch-st.A { background: #1f6f43; color: #fff; }
+.ch-st.D { background: #8a2f2f; color: #fff; }
+.ch-st.M { background: #6b5a1e; color: #fff; }
+.ch-line { margin-top: 4px; font-size: 12px; }
+details.patch pre { max-height: 320px; overflow: auto; font-size: 12px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+#usage.warn { color: var(--orange); }

@@ -9,6 +9,8 @@
 //       risky   : 기획 → (디자인) → 승인 → 개발 → (검토) → 테스트 → 보고
 //  3) 테스트 실패·검토 반려는 앞 담당으로 되돌리고, 상한을 넘으면 대표 판단을 요청한다.
 //  4) 공석·휴가인 자리의 단계는 대체 방법으로 건너뛰고 보고서에 적는다(ABSENT_GUIDE). 개발이 없으면 대표 판단 요청.
+//  5) 사용 한도에 걸리면 업무를 '한도 대기'로 두고, 풀리는 시각(+여유 1분)에 그 단계부터 자동으로 이어 한다.
+//     기다리는 동안 새 단계는 시작하지 않는다(state.limit).
 //  업무는 한 번에 하나씩. 승인·판단·휴가 대기 중인 업무는 다음 업무를 막지 않는다.
 
 const fs = require('fs');
@@ -17,6 +19,7 @@ const { EventEmitter } = require('events');
 const { ROLE_IDS } = require('./config');
 const { parseNotes, parseVerdict, parsePlan } = require('./notes');
 const { today } = require('./store');
+const changes = require('./changes');
 
 // 공석·휴가인 자리의 단계를 건너뛸 때 대신하는 방법 (참고 저장소 v0.6.0 규칙). 개발은 대신할 수 없다
 const ABSENT_GUIDE = {
@@ -26,10 +29,22 @@ const ABSENT_GUIDE = {
   tester: '개발의 자체 확인으로 대신함. 보고서에 "테스트 생략"을 적을 것',
 };
 
-const OPEN = new Set(['queued', 'running', 'paused', 'waiting_approval', 'needs_decision', 'interrupted', 'vacation_wait']);
+const OPEN = new Set(['queued', 'running', 'paused', 'waiting_approval', 'needs_decision', 'interrupted', 'vacation_wait', 'limit_wait']);
 const MAX_ATTACH = 10;
 const OUTPUT_KEEP = 4000;
 const PREV_KEEP = 1500;
+// 프로젝트 메모: 대표가 적는 소개 + 총괄이 업무를 마칠 때 덧붙이는 "알아둘 것". 모든 지시문에 들어가므로 길이를 제한한다
+const INTRO_MAX = 1000;
+const MEMO_MAX = 3000;
+const MEMO_ADD_MAX = 3; // 업무 하나에서 덧붙일 줄 수
+const MEMO_LINE_RE = /^[ \t]*[-*]?[ \t]*알아둘 것[ \t]*[:：][ \t]*(.+)$/gm;
+
+// 오래된 줄부터 지워 상한 안으로 맞춘다
+function trimMemo(text) {
+  const lines = String(text || '').replace(/\r/g, '').split('\n').map((x) => x.trimEnd()).filter((x) => x.trim());
+  while (lines.join('\n').length > MEMO_MAX && lines.length > 1) lines.shift();
+  return lines.join('\n').slice(-MEMO_MAX);
+}
 
 function httpError(code, message, extra = {}) {
   return Object.assign(new Error(message), { code, ...extra });
@@ -38,6 +53,13 @@ function httpError(code, message, extra = {}) {
 function short(text, n = 240) {
   const s = String(text || '').trim();
   return s.length > n ? s.slice(0, n - 1) + '…' : s;
+}
+
+// 서버 PC 시각 기준 "15:30" (오늘이 아니면 "11/6 15:30")
+function clock(iso) {
+  const d = new Date(iso);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return d.toDateString() === new Date().toDateString() ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
 
 function isDir(p) {
@@ -57,6 +79,7 @@ class Company extends EventEmitter {
     this.paths = paths;
     this.mode = mode;
     this.running = null; // { taskId, role }
+    this.limitMarginMs = 60 * 1000; // 한도가 풀린 뒤 이만큼 더 기다렸다가 이어 한다
 
     // 재시작 전에 진행 중·대기 중이던 업무는 '중단됨'으로 표시하고 자동으로 재개하지 않는다.
     let changed = false;
@@ -77,6 +100,8 @@ class Company extends EventEmitter {
     // 끝난 업무에 딸린 쪽지는 다른 업무 지시문에 섞이지 않게 버린다
     for (const t of this.state.tasks) if (['done', 'cancelled'].includes(t.status) && this._dropInbox(t)) changed = true;
     if (changed) this.store.save();
+    // 한도 대기 중에 서버를 껐다 켜도 풀리는 시각에 이어 한다
+    setImmediate(() => this._scheduleLimit());
   }
 
   get state() {
@@ -139,12 +164,14 @@ class Company extends EventEmitter {
     return abs;
   }
 
-  createProject({ name, refPath } = {}) {
+  createProject({ name, refPath, intro, memo } = {}) {
     const id = this.store.nextId('project', 'P');
     const p = {
       id,
       name: String(name || '').trim() || (this.state.projects.length ? `프로젝트 ${id}` : '기본 프로젝트'),
       refPath: this._checkRefPath(refPath),
+      intro: String(intro || '').trim().slice(0, INTRO_MAX),
+      memo: trimMemo(memo),
       deleted: false,
       createdAt: new Date().toISOString(),
     };
@@ -155,11 +182,13 @@ class Company extends EventEmitter {
     return p;
   }
 
-  updateProject(id, { name, refPath } = {}) {
+  updateProject(id, { name, refPath, intro, memo } = {}) {
     const p = this.project(id);
     if (!p || p.deleted) throw httpError(404, `없는 프로젝트: ${id}`);
     if (name !== undefined) p.name = String(name).trim() || p.name;
     if (refPath !== undefined) p.refPath = this._checkRefPath(refPath);
+    if (intro !== undefined) p.intro = String(intro || '').trim().slice(0, INTRO_MAX);
+    if (memo !== undefined) p.memo = trimMemo(memo);
     this.store.save();
     this._emit('projects', { projects: this.state.projects, activeProjectId: this.state.activeProjectId });
     return p;
@@ -222,6 +251,32 @@ class Company extends EventEmitter {
       return first;
     }
     return this.createProject({ name: '기본 프로젝트' });
+  }
+
+  // 지시문에 넣는 프로젝트 소개·메모
+  _projectLines(proj) {
+    const L = [];
+    if (proj.intro) L.push(`프로젝트 소개 (${this.ceo()} 작성): ${proj.intro}`);
+    if (proj.memo) L.push('프로젝트 메모 (지난 업무에서 알게 된 것. 다시 조사하지 말고 참고해. 지금 파일과 다르면 지금 파일이 맞음):', proj.memo);
+    return L;
+  }
+
+  // 총괄 보고의 "알아둘 것: ..." 줄을 프로젝트 메모에 덧붙이고, 보고 본문에서는 뺀다
+  _takeMemo(t, body) {
+    const found = [...body.matchAll(MEMO_LINE_RE)].map((m) => m[1].trim()).filter(Boolean);
+    if (!found.length) return body;
+    const proj = this.project(t.projectId);
+    const rest = body.replace(MEMO_LINE_RE, '').replace(/\n{3,}/g, '\n\n').trim();
+    if (!proj || proj.deleted) return rest;
+    const have = new Set(String(proj.memo || '').split('\n').map((x) => x.replace(/^- /, '').replace(/ \(T-\d+\)$/, '').trim()));
+    const add = found.filter((x) => !have.has(x)).slice(0, MEMO_ADD_MAX).map((x) => `- ${short(x, 200)} (${t.id})`);
+    if (add.length) {
+      proj.memo = trimMemo([proj.memo, ...add].filter(Boolean).join('\n'));
+      this.store.save();
+      this._emit('projects', { projects: this.state.projects, activeProjectId: this.state.activeProjectId });
+      this.msg('pm', 'ceo', '메모', `${t.id} 프로젝트 메모에 추가함:\n${add.join('\n')}`, { projectId: t.projectId, taskId: t.id });
+    }
+    return rest;
   }
 
   projectDir(projectId) {
@@ -415,6 +470,7 @@ class Company extends EventEmitter {
       `[빠른 작업] ${this.ceo()} 직접 지시`,
       `프로젝트: ${proj.id} ${proj.name}`,
       `참고 경로: ${proj.refPath || '(없음)'}`,
+      ...this._projectLines(proj),
       `파일 산출물이 필요하면 여기에: ${dir}`,
       ...this._attachLines(atts),
       '',
@@ -603,8 +659,59 @@ class Company extends EventEmitter {
     return this.taskSummary(t);
   }
 
+  // ------------------------------------------------------------ 변경 기록·되돌리기 (server/changes.js)
+
+  _patchFile(t) {
+    return path.join(this.taskDir(t), 'changes.patch');
+  }
+
+  // 첫 개발 단계 전에 비교 기준을 잡는다. 되돌림·반려로 개발을 다시 해도 기준은 그대로라 바뀐 내용이 누적된다
+  _beginChanges(t) {
+    const ch = t.changes;
+    if (ch && ch.available && ch.before && !ch.undoneAt) return;
+    const proj = this.project(t.projectId);
+    t.changes = changes.begin(proj && proj.refPath);
+    if (!t.changes.available) this.store.appendEvent({ type: 'changes_off', taskId: t.id, reason: t.changes.reason });
+  }
+
+  _recordChanges(t) {
+    const ch = t.changes;
+    if (!ch || !ch.available || !ch.before || ch.undoneAt) return;
+    t.changes = changes.record(ch, this._patchFile(t));
+    if (t.changes.error) this.store.appendEvent({ type: 'changes_error', taskId: t.id, reason: t.changes.error });
+  }
+
+  // 업무 상세의 "이 업무 되돌리기": 이 업무에서 개발이 바꾼 내용을 거꾸로 적용한다
+  undoChanges(taskId) {
+    const t = this.task(taskId);
+    if (!t) throw httpError(404, `없는 업무: ${taskId}`);
+    const cur = this.running && this.task(this.running.taskId);
+    if (cur && cur.projectId === t.projectId) throw httpError(409, '같은 프로젝트의 업무가 진행 중이라 되돌릴 수 없음. 끝난 뒤에 할 것');
+    if (['queued', 'running'].includes(t.status)) throw httpError(409, '진행 중인 업무는 되돌릴 수 없음');
+    const ch = t.changes;
+    if (!ch || !ch.available) throw httpError(409, `변경 기록이 없음${ch && ch.reason ? `: ${ch.reason}` : ''}`);
+    if (ch.undoneAt) throw httpError(409, '이미 되돌린 업무');
+    const r = changes.revert(ch, this._patchFile(t));
+    if (!r.ok) throw httpError(409, r.reason);
+    ch.undoneAt = new Date().toISOString();
+    this.msg('ceo', 'pm', '메모', `${t.id} 변경을 되돌림 (파일 ${ch.count}개)`, { projectId: t.projectId, taskId: t.id });
+    this._emitTask(t);
+    return this.taskSummary(t);
+  }
+
+  _changesSummary(t) {
+    const ch = t.changes;
+    if (!ch) return null;
+    if (!ch.available) return { available: false, reason: ch.reason };
+    return {
+      available: true, count: ch.count || 0, files: (ch.files || []).slice(0, 50), error: ch.error || null,
+      patchPath: ch.count ? path.relative(this.paths.shared, this._patchFile(t)) : null, undoneAt: ch.undoneAt || null,
+    };
+  }
+
   // 완료: report.md를 보장하고 완료 보고 카드를 띄운다 (reportSeen=false)
   _finish(t, fallbackText, { manual = false } = {}) {
+    this._recordChanges(t);
     const report = path.join(this.taskDir(t), 'report.md');
     if (manual || !fs.existsSync(report)) {
       fs.mkdirSync(path.dirname(report), { recursive: true });
@@ -625,7 +732,13 @@ class Company extends EventEmitter {
   // 중단·판단 대기 업무를 지시 없이 그대로 이어서 진행
   resume(taskId) {
     const t = this.task(taskId);
-    if (!t || !['interrupted', 'needs_decision'].includes(t.status)) throw httpError(409, '이어서 진행할 수 있는 상태가 아님');
+    if (!t || !['interrupted', 'needs_decision', 'limit_wait'].includes(t.status)) throw httpError(409, '이어서 진행할 수 있는 상태가 아님');
+    if (t.status === 'limit_wait') {
+      // 대표가 "지금 다시 시도"(계정을 바꿨거나 한도가 먼저 풀린 경우): 기다림을 끝낸다
+      delete this.state.limit;
+      delete t.waitUntil;
+      clearTimeout(this._limitTimer);
+    }
     t.retries = { test: 0, review: 0 };
     t.decision = null;
     t.status = 'queued';
@@ -663,7 +776,7 @@ class Company extends EventEmitter {
   // ------------------------------------------------------------ 실행 루프
 
   pump() {
-    if (this.running) return;
+    if (this.running || this._limitActive()) return;
     while (this.state.queue.length) {
       const id = this.state.queue.shift();
       const t = this.task(id);
@@ -738,7 +851,10 @@ class Company extends EventEmitter {
         continue;
       }
 
+      const devWork = st.kind === 'work' && st.role === 'developer';
+      if (devWork) this._beginChanges(t);
       const out = await this._runStage(t, st);
+      if (devWork) this._recordChanges(t);
       if ((st.kind === 'review' || st.kind === 'test') && !out.verdict && !out.stopped && !out.error) {
         // 판정 줄을 답변에 안 쓴 경우(파일에만 쓴 경우 등) 판정만 다시 묻는다. 없다고 승인·통과로 보지 않는다.
         out.verdict = await this._askVerdict(t, st);
@@ -751,6 +867,7 @@ class Company extends EventEmitter {
         this._emitTask(t);
         return;
       }
+      if (out.limited) return this._limitWait(t, st, out);
       if (out.stopped === 'step_limit') return this._needsDecision(t, `${this.config.roles[st.role].title} 단계가 단계 상한에 걸려 멈춤`);
       if (out.error) return this._needsDecision(t, `${this.config.roles[st.role].title} 실행 오류: ${short(out.error, 200)}`);
 
@@ -777,6 +894,58 @@ class Company extends EventEmitter {
     // 완료
     const last = [...t.outputs].reverse().find((o) => o.kind === 'report');
     this._finish(t, last ? last.text : '(보고 내용 없음)');
+  }
+
+  // ------------------------------------------------------------ 사용 한도 대기
+
+  _limitActive() {
+    const l = this.state.limit;
+    return !!(l && Date.parse(l.until) > Date.now());
+  }
+
+  _limitWait(t, st, out) {
+    st.rerun = '사용 한도 때문에 멈췄던 이 단계를 다시 하는 중';
+    const title = this.config.roles[st.role].title;
+    if (!out.limitResetAt) {
+      return this._needsDecision(t, `${title} 실행이 사용 한도에 걸림 (풀리는 시각을 알 수 없음): ${short(out.error, 160)}. 한도가 풀린 뒤 '그대로 이어서 진행'을 누를 것`);
+    }
+    const now = new Date().toISOString();
+    const until = new Date(out.limitResetAt + this.limitMarginMs).toISOString();
+    const rl = this.state.rateLimit || {};
+    this.state.limit = { until, resetsAt: new Date(out.limitResetAt).toISOString(), type: rl.rateLimitType || null, taskId: t.id, at: now };
+    t.status = 'limit_wait';
+    t.waitUntil = until;
+    t.decision = { reason: `사용 한도에 걸림. ${clock(until)}에 ${title} 단계부터 자동으로 이어서 진행`, at: now };
+    this.msg('pm', 'ceo', '보고', `${t.id} 사용 한도에 걸려 멈춤. ${clock(until)}에 ${title} 단계부터 자동으로 이어서 진행함`, { projectId: t.projectId, taskId: t.id });
+    this._emitTask(t);
+    this._emit('limit', { limit: this.state.limit });
+    this._scheduleLimit();
+  }
+
+  _scheduleLimit() {
+    clearTimeout(this._limitTimer);
+    const waiting = this.state.tasks.some((t) => t.status === 'limit_wait');
+    if (!this.state.limit && !waiting) return;
+    const ms = this.state.limit ? Date.parse(this.state.limit.until) - Date.now() : 0;
+    // setTimeout 상한(약 24.8일)을 넘으면 나눠서 기다린다
+    this._limitTimer = setTimeout(() => (this._limitActive() ? this._scheduleLimit() : this._limitOver()), Math.min(Math.max(ms, 0), 2 ** 31 - 1));
+    if (this._limitTimer.unref) this._limitTimer.unref();
+  }
+
+  _limitOver() {
+    delete this.state.limit;
+    for (const t of this.state.tasks) {
+      if (t.status !== 'limit_wait') continue;
+      t.status = 'queued';
+      t.decision = null;
+      delete t.waitUntil;
+      this.state.queue.push(t.id);
+      this.msg('pm', 'ceo', '메모', `${t.id} 사용 한도가 풀려 이어서 진행함`, { projectId: t.projectId, taskId: t.id });
+      this._emitTask(t);
+    }
+    this.store.save();
+    this._emit('limit', { limit: null });
+    this.pump();
   }
 
   _lastIndex(t, pred) {
@@ -871,7 +1040,9 @@ class Company extends EventEmitter {
     t.current = null;
     if (res.stopped && res.stopped !== 'step_limit') return { stopped: res.stopped };
 
-    const { notes, errors, body } = parseNotes(res.text, { resolveName: (n) => this._roleByName(n) });
+    const parsed = parseNotes(res.text, { resolveName: (n) => this._roleByName(n) });
+    const { notes, errors } = parsed;
+    const body = st.kind === 'report' ? this._takeMemo(t, parsed.body) : parsed.body;
     for (const n of notes) {
       if (n.to === role) continue;
       if (n.to !== 'ceo' && this.agents.employment(n.to) !== 'employed') {
@@ -895,7 +1066,7 @@ class Company extends EventEmitter {
       const to = st.kind === 'report' ? 'ceo' : 'pm';
       this.msg(role, to, '보고', short(body, st.kind === 'report' ? 600 : 240) || '(내용 없음)', { projectId: t.projectId, taskId: t.id });
     }
-    return { text: body, verdict, stopped: res.stopped, error: res.ok ? null : res.error };
+    return { text: body, verdict, stopped: res.stopped, error: res.ok ? null : res.error, limited: !!res.limited, limitResetAt: res.limitResetAt || null };
   }
 
   _noteProblem(t, role, reason) {
@@ -952,6 +1123,7 @@ class Company extends EventEmitter {
       `[업무 ${t.id}] ${t.title}`,
       `프로젝트: ${proj.id} ${proj.name}`,
       `참고 경로: ${proj.refPath || '(없음)'}`,
+      ...this._projectLines(proj),
       `업무 폴더(산출물은 여기에): ${dir}`,
       // 담당끼리 같은 파일을 덮어쓰지 않도록 파일 이름 앞에 역할ID를 붙인다 (report.md는 총괄 전용)
       `내 산출물 파일 이름: ${st.role}-<내용>.md (예: ${st.role}-result.md)`,
@@ -1055,20 +1227,33 @@ class Company extends EventEmitter {
         L.push(
           `할 일: 최종 보고서를 ${path.join(dir, 'report.md')} 에 써.`,
           '형식: 개조식 1페이지. 요약 / 한 일 / 변경 파일 목록 / 남은 일·주의.',
+          ...this._changesLines(t),
           ...(t.outputs.some((o) => o.kind === 'skip')
             ? ['건너뛴 단계와 이유를 보고서에 적어.' + (t.stages.some((x) => x.kind === 'test' && x.skipped) ? ' 테스트를 건너뛰었으니 "테스트 생략"이라고 꼭 적어.' : '')]
             : []),
           `그리고 ${ceo}께 3줄 이내로 요약해서 답해.`,
+          `다음 업무에서도 알아둘 것(이 프로젝트의 구조·실행 명령·주의점)을 새로 알았으면 답 끝에 "알아둘 것: <한 줄>"을 ${MEMO_ADD_MAX}줄 이내로 써. `
+            + '담당 결과나 파일에서 직접 확인한 사실만 써. 도구·버전 이름을 짐작해서 붙이지 마(틀린 메모는 다음 업무를 계속 헷갈리게 함). '
+            + '프로젝트 메모에 이미 있는 것, 이번 업무에만 해당하는 것은 쓰지 마. 없으면 쓰지 마.',
         );
         break;
     }
     return L.join('\n');
   }
 
+  // 보고 단계에 주는 서버 기준 변경 파일 목록 (개발이 답에 적은 목록보다 이것을 믿게 한다)
+  _changesLines(t) {
+    const ch = t.changes;
+    if (!ch || !ch.available || ch.error) return [];
+    if (!ch.count) return ['서버가 git으로 확인한 바뀐 파일: 없음. 보고서에 "변경 파일 없음"이라고 적어.'];
+    const more = ch.count > ch.files.length ? ` 외 ${ch.count - ch.files.length}개` : '';
+    return [`서버가 git으로 확인한 바뀐 파일 (변경 파일 목록은 이것 기준으로): ${ch.files.map((f) => `${f.status} ${f.path}`).join(', ')}${more}`];
+  }
+
   // MOCK 직원의 답. 지시 문장 속 표시로 흐름을 고른다:
   // [단순] [위험] → 유형, [검토] → 검토 요청, [테스트] → simple에도 테스트,
   // [테스트실패] → 테스트 항상 실패, [실행불가], [반려1] → 첫 검토만 반려, [쪽지] → 개발이 테스트에게 쪽지,
-  // [디자인] → 디자인 단계, [디자인쪽지] → 개발이 디자인에게 쪽지
+  // [디자인] → 디자인 단계, [디자인쪽지] → 개발이 디자인에게 쪽지, [메모] → 보고에 "알아둘 것" 두 줄
   _mockReply(t, st) {
     const m = t.instruction + ' ' + t.instructions.map((x) => x.text).join(' ');
     switch (st.kind) {
@@ -1098,7 +1283,7 @@ class Company extends EventEmitter {
         if (m.includes('[실행불가]')) return '(MOCK) 테스트 환경 없음\n판정: 실행불가';
         return '(MOCK) 전부 통과\n판정: 통과';
       case 'report':
-        return `(MOCK) ${t.id} 끝. 요약 3줄.`;
+        return `(MOCK) ${t.id} 끝. 요약 3줄.` + (m.includes('[메모]') ? '\n알아둘 것: 테스트는 node --test로 돌림\n알아둘 것: calc.js가 계산 담당' : '');
       default:
         return '(MOCK)';
     }
@@ -1114,10 +1299,11 @@ class Company extends EventEmitter {
       type: t.plan ? t.plan.type : null, status: t.status, urgent: t.urgent,
       stage: st ? { kind: st.kind, role: st.role || null } : null, current: t.current || null,
       flow: t.stages.map((s) => (s.kind === 'approval' ? 'approval' : `${s.kind}:${s.role}${s.skipped ? ':skip' : ''}`)),
-      waitingFor: t.waitingFor || null,
+      waitingFor: t.waitingFor || null, waitUntil: t.waitUntil || null,
       stageIndex: t.stageIndex, retries: t.retries, decision: t.decision, approval: t.approval,
       reportPath: t.reportPath, reportSeen: t.reportSeen !== false, manualComplete: !!t.manualComplete,
       approvals: (t.approvals || []).map(({ requestedAt, state, comment, decidedAt }) => ({ requestedAt, state: state || null, comment: comment || '', decidedAt: decidedAt || null })),
+      changes: this._changesSummary(t),
       createdAt: t.createdAt, startedAt: t.startedAt, finishedAt: t.finishedAt,
     };
   }
@@ -1131,7 +1317,8 @@ class Company extends EventEmitter {
         report = fs.readFileSync(path.join(this.paths.shared, t.reportPath), 'utf8');
       } catch {}
     }
-    return { ...this.taskSummary(t), instruction: t.instruction, instructions: t.instructions, attachments: t.attachments, plan: t.plan, outputs: t.outputs, approvals: t.approvals || [], report };
+    const patch = t.changes && t.changes.count ? changes.readPatch(this._patchFile(t)) : '';
+    return { ...this.taskSummary(t), instruction: t.instruction, instructions: t.instructions, attachments: t.attachments, plan: t.plan, outputs: t.outputs, approvals: t.approvals || [], report, patch };
   }
 
   // 메신저: 날짜(events.jsonl) 또는 최근 쪽지, 범위(all | chat | 프로젝트ID), 태그(종류) 필터
@@ -1153,6 +1340,8 @@ class Company extends EventEmitter {
       tasks: this.state.tasks.map((t) => this.taskSummary(t)),
       queue: this.state.queue,
       running: this.running,
+      limit: this._limitActive() ? this.state.limit : null,
+      rateLimit: this.state.rateLimit || null,
     };
   }
 

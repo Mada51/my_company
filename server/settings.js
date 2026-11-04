@@ -59,7 +59,7 @@ function validate(patch) {
   if ('ui' in out) {
     const u = {};
     for (const [k, v] of Object.entries(out.ui || {})) {
-      if (k === 'messengerCollapsed') u[k] = !!v;
+      if (['messengerCollapsed', 'notifySound', 'notifyDesktop'].includes(k)) u[k] = !!v;
       else if (k === 'bubbleSpeed') {
         if (!SPEEDS.includes(v)) throw bad('말풍선 넘김 속도는 slow / normal / fast');
         u[k] = v;
