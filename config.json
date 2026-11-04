@@ -28,6 +28,8 @@
   "chatModel": "haiku",
   "maxSteps": { "task": 30, "quick": 15 },
   "testRetries": 3,
+  "sessionPerTask": true,
+  "maxContextK": 150,
   "funLLM": true,
   "ui": { "idleDelaySec": 25, "bubbleSpeed": "normal", "defaultZoom": 1, "messengerCollapsed": false },
   "accounts": [{ "id": "default", "name": "기본 계정", "type": "subscription", "configDir": null }],

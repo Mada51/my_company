@@ -219,7 +219,7 @@ function createServer({ root = ROOT, mock = false, runner } = {}) {
   route('GET', /^\/api\/recent-files$/, () => ({ files: fun.recentFiles(paths.shared) }));
   route('GET', /^\/api\/agents\/([a-z]+)\/activity$/, (req, url, res, [id]) => {
     if (!ROLE_IDS.includes(id)) throw Object.assign(new Error(`없는 역할: ${id}`), { code: 404 });
-    const types = new Set(['activity', 'run_done', 'guard_block', 'memory_reset', 'note_error']);
+    const types = new Set(['activity', 'run_done', 'guard_block', 'memory_reset', 'note_error', 'session_reset']);
     return store.recentEvents((e) => e.role === id && types.has(e.type), Number(url.searchParams.get('limit')) || 100);
   });
 
@@ -264,7 +264,7 @@ function createServer({ root = ROOT, mock = false, runner } = {}) {
     const body = await readBody(req);
     if (!body.text) throw Object.assign(new Error('text 필요'), { code: 400 });
     if (agents.isBusy(id)) throw Object.assign(new Error(`${id} 는 이미 작업 중`), { code: 409 });
-    return agents.ask(id, body.text, { chat: !!body.chat, quick: !!body.quick, refPath: body.refPath });
+    return agents.ask(id, body.text, { chat: !!body.chat, quick: !!body.quick, refPath: body.refPath, sessionKey: 'direct' });
   });
   route('POST', /^\/api\/memory\/reset-all$/, () => agents.resetAllMemory());
 

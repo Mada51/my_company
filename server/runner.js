@@ -28,6 +28,14 @@ function toolKind(name) {
   return 'tool';
 }
 
+// 이번 호출이 읽은 대화 길이 (새 입력 + 캐시 읽기 + 캐시 쓰기). 대화 길이 한도 판단에 쓴다
+function contextTokens(u = {}) {
+  return (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+}
+
+// 다른 계정(CLAUDE_CONFIG_DIR)이나 지워진 세션을 --resume 하면 나오는 오류
+const SESSION_MISSING_RE = /No conversation found/i;
+
 function sumTokens(u = {}) {
   return (u.input_tokens || 0) + (u.output_tokens || 0) +
     (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
@@ -179,6 +187,8 @@ class ClaudeRunner {
     const args = ['-p', '--output-format', 'stream-json', '--verbose',
       '--permission-mode', 'bypassPermissions',
       '--setting-sources', 'project,local',
+      // 직원 업무에 쓰지 않는 MCP 서버·스킬 정의를 빼서 매 호출의 기본 토큰을 줄인다
+      '--strict-mcp-config',
       '--disable-slash-commands'];
     if (opts.model) args.push('--model', opts.model);
     if (opts.sessionId) args.push('--resume', opts.sessionId);
@@ -190,7 +200,7 @@ class ClaudeRunner {
     const result = {
       ok: false, text: '', sessionId: opts.sessionId || null, model: null,
       tokens: 0, costUsd: 0, steps: 0, stopped: null, error: null, mock: false,
-      usageEstimated: false,
+      usageEstimated: false, ctx: 0, sessionMissing: false,
     };
     // 중간에 멈춰 result 줄이 없을 때를 대비해 응답 메시지별 사용량을 모아둔다 (같은 메시지가 여러 줄로 나뉘어 옴)
     result._msgUsage = new Map();
@@ -246,6 +256,7 @@ class ClaudeRunner {
         if (!result.ok && !result.error) {
           result.error = run.stopped ? null : (stderr.trim() || `claude 종료 코드 ${code}`);
         }
+        result.sessionMissing = !!opts.sessionId && !result.ok && SESSION_MISSING_RE.test(`${stderr}\n${result.error || ''}`);
         resolve(result);
       });
     });
@@ -265,7 +276,10 @@ class ClaudeRunner {
       result.model = ev.model;
       run.emit('activity', { kind: 'start', model: ev.model, sessionId: ev.session_id });
     } else if (ev.type === 'assistant' && ev.message) {
-      if (ev.message.usage && result._msgUsage) result._msgUsage.set(ev.message.id || result._msgUsage.size, ev.message.usage);
+      if (ev.message.usage && result._msgUsage) {
+        result._msgUsage.set(ev.message.id || result._msgUsage.size, ev.message.usage);
+        result.ctx = contextTokens(ev.message.usage);
+      }
       for (const c of ev.message.content || []) {
         if (c.type === 'text' && c.text.trim()) {
           run.emit('activity', { kind: 'thinking', text: c.text.trim().slice(0, 240) });
@@ -326,7 +340,7 @@ class MockRunner {
           steps[i++]();
           return setTimeout(tick, this.delayMs);
         }
-        resolve({ ok: true, text: reply, sessionId, model: `mock-${opts.model}`, tokens: 0, costUsd: 0, steps: 1, stopped: null, error: null, mock: true });
+        resolve({ ok: true, text: reply, sessionId, model: `mock-${opts.model}`, tokens: 0, costUsd: 0, steps: 1, stopped: null, error: null, mock: true, ctx: this.ctx || 0 });
       };
       setTimeout(tick, this.delayMs);
     });
@@ -334,4 +348,4 @@ class MockRunner {
   }
 }
 
-module.exports = { ClaudeRunner, MockRunner, ChildList, killTree, buildEnv, baseEnv, GUARD_MARK };
+module.exports = { contextTokens, SESSION_MISSING_RE, ClaudeRunner, MockRunner, ChildList, killTree, buildEnv, baseEnv, GUARD_MARK };

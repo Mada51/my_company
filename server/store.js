@@ -10,7 +10,7 @@ const MESSAGE_KEEP = 500;
 function emptyState() {
   return {
     version: 1,
-    staff: {},        // roleId -> { sessionId, chatSessionId, lastActiveAt }
+    staff: {},        // roleId -> { sessions: { 업무키: { id, ctx, at } }, sessionId(마지막), chatSessionId, lastActiveAt }
     messages: [],     // 최근 쪽지 (전체는 events.jsonl)
     usage: {},        // 'YYYY-MM-DD' -> { tokens, costUsd, runs, byRole: { roleId: { tokens, costUsd, runs } } }
     projects: [],     // { id, name, refPath, deleted, createdAt }

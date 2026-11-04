@@ -458,6 +458,9 @@ const SETTINGS_RENDER = {
       <div class="row"><label>AI 놀이 대사</label><label class="check"><input type="checkbox" id="mFun" ${st.funLLM !== false ? 'checked' : ''}> 책장·테이블에서 AI가 대사를 만듦 (끄면 준비된 대사만)</label></div>
       <div class="row"><label>최대 단계 수</label>업무 <input type="number" id="mTask" min="1" max="200" value="${st.maxSteps.task}" class="num"> 빠른 작업 <input type="number" id="mQuick" min="1" max="200" value="${st.maxSteps.quick}" class="num"><span class="dim">한 번 실행에서 넘으면 그 자리에서 멈춤</span></div>
       <div class="row"><label>되돌림 횟수</label><input type="number" id="mRetry" min="0" max="20" value="${st.testRetries}" class="num"><span class="dim">테스트 실패·검토 반려 자동 되돌림 상한</span></div>
+      <h4>토큰 절약</h4>
+      <div class="row"><label>업무별 대화</label><label class="check"><input type="checkbox" id="mPerTask" ${st.sessionPerTask !== false ? 'checked' : ''}> 업무마다 새 대화로 시작 <span class="dim">(권장. 다른 업무의 긴 대화를 다시 읽지 않음)</span></label></div>
+      <div class="row"><label>대화 길이 한도</label><input type="number" id="mCtx" min="20" max="800" step="10" value="${st.maxContextK || 150}" class="num"> k 토큰 <span class="dim">넘으면 새 대화로 이어서 시작</span></div>
       <div class="foot"><button class="primary" id="mSave">저장</button></div>`;
     body.querySelector('#mSave').onclick = async () => {
       const models = {};
@@ -467,6 +470,7 @@ const SETTINGS_RENDER = {
           models, chatModel: body.querySelector('#mChat').value.trim(), funLLM: body.querySelector('#mFun').checked,
           maxSteps: { task: Number(body.querySelector('#mTask').value), quick: Number(body.querySelector('#mQuick').value) },
           testRetries: Number(body.querySelector('#mRetry').value),
+          sessionPerTask: body.querySelector('#mPerTask').checked, maxContextK: Number(body.querySelector('#mCtx').value),
         });
       } catch (e) {
         toast(e.message, 'err');
@@ -1030,6 +1034,7 @@ async function renderDetail() {
         if (e.type === 'guard_block') return `<div class="act blk">${t} 차단: ${esc(e.reason)}</div>`;
         if (e.type === 'note_error') return `<div class="act err">${t} ${esc(e.reason)}</div>`;
         if (e.type === 'memory_reset') return `<div class="act">${t} 기억 초기화</div>`;
+        if (e.type === 'session_reset') return `<div class="act">${t} 새 대화로 시작: ${e.reason === 'overflow' ? `대화가 길어짐(약 ${Math.round(e.ctx / 1000)}k 토큰, 한도 ${Math.round(e.limit / 1000)}k)` : '이어갈 대화를 찾지 못함(계정 변경 등)'}</div>`;
         if (e.type === 'run_done') return `<div class="act ${e.error ? 'err' : ''}">${t} 실행 끝 ${esc(e.model || '')} ${fmtTokens(e.tokens)}토큰${e.stopped ? ` (${esc(e.stopped)})` : ''}${e.error ? ` 오류: ${esc(e.error)}` : ''}</div>`;
         return `<div class="act">${t} ${esc(e.kind)} ${esc(e.tool || '')} ${esc(e.target || e.text || '')}</div>`;
       }).join('') : '<div class="empty">활동 기록이 없어요</div>';
@@ -1219,7 +1224,7 @@ function connect() {
         break;
       }
       case 'run_done':
-        if (ev.error && !ev.stopped) toast(`${who(ev.role).label} 실행 오류: ${String(ev.error).slice(0, 160)}`, 'err');
+        if (ev.error && !ev.stopped && !ev.retrying) toast(`${who(ev.role).label} 실행 오류: ${String(ev.error).slice(0, 160)}`, 'err');
         scheduleState();
         break;
       case 'message':

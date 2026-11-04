@@ -8,6 +8,7 @@ const { ROLE_IDS } = require('./config');
 const { employment } = require('./staff');
 
 const TOOL_KINDS = new Set(['read', 'edit', 'command', 'tool', 'blocked']);
+const KEEP_SESSIONS = 6; // 직원마다 보관하는 업무 대화 수 (최근 것부터)
 
 class Agents extends EventEmitter {
   constructor({ config, store, runner, paths, mode }) {
@@ -69,7 +70,8 @@ class Agents extends EventEmitter {
 
   // 한 역할에게 한 번 실행을 맡긴다. 같은 역할은 한 번에 하나씩만 실행한다.
   // opts: { chat: 사적 대화, quick: 빠른 작업, refPath: 참고 경로, tools: 도구 목록 덮어쓰기,
-  //         wait: 작업 중이면 기다렸다가 실행(없으면 바로 오류), mockReply, extraDirs }
+  //         wait: 작업 중이면 기다렸다가 실행(없으면 바로 오류), mockReply, extraDirs,
+  //         sessionKey: 업무 대화 구분 (업무 ID, 'quick' 등). 업무마다 대화를 따로 둔다 }
   async ask(id, prompt, opts = {}) {
     if (!ROLE_IDS.includes(id)) throw new Error(`없는 역할: ${id}`);
     const emp = this.employment(id);
@@ -95,7 +97,49 @@ class Agents extends EventEmitter {
     }
   }
 
+  // 토큰 절약 (참고 저장소 v0.7.0):
+  //  - 업무마다 대화를 따로 두고 최근 KEEP_SESSIONS개만 보관한다. 다른 업무의 긴 대화를 다시 읽지 않는다.
+  //  - 직전 호출이 읽은 대화 길이가 한도(maxContextK)를 넘으면 새 대화로 시작한다.
+  //  설정 sessionPerTask=false면 예전처럼 직원당 대화 하나를 이어 쓴다(길이 한도는 적용).
+  _sessionKey(opts) {
+    return this.config.sessionPerTask === false ? 'all' : String(opts.sessionKey || 'quick');
+  }
+
+  _pickSession(id, staff, key) {
+    const s = (staff.sessions ||= {})[key];
+    if (!s) return null;
+    const limit = (Number(this.config.maxContextK) || 150) * 1000;
+    if (s.ctx > limit) {
+      delete staff.sessions[key];
+      this._emit('session_reset', { role: id, key, reason: 'overflow', ctx: s.ctx, limit });
+      return null;
+    }
+    return s.id;
+  }
+
+  _keepSession(staff, key, res) {
+    const all = (staff.sessions ||= {});
+    all[key] = { id: res.sessionId, ctx: res.ctx || 0, at: new Date().toISOString() };
+    const old = Object.keys(all).sort((a, b) => String(all[b].at).localeCompare(String(all[a].at))).slice(KEEP_SESSIONS);
+    for (const k of old) delete all[k];
+    staff.sessionId = res.sessionId; // 화면 표시용: 마지막으로 쓴 업무 대화
+  }
+
   async _run(id, prompt, opts) {
+    const staff = this.store.staff(id);
+    const chat = !!opts.chat;
+    const key = chat ? null : this._sessionKey(opts);
+    const sessionId = chat ? staff.chatSessionId : this._pickSession(id, staff, key);
+    const res = await this._once(id, prompt, opts, sessionId);
+    if (!res.sessionMissing) return res;
+    // 이어갈 대화를 찾지 못함(계정을 바꿨거나 기록이 지워짐) → 새 대화로 한 번 더
+    if (chat) delete staff.chatSessionId;
+    else delete staff.sessions[key];
+    this._emit('session_reset', { role: id, key: key || 'chat', reason: 'missing', sessionId });
+    return this._once(id, prompt, opts, null);
+  }
+
+  async _once(id, prompt, opts, sessionId) {
     const staff = this.store.staff(id);
     const chat = !!opts.chat;
     const addDirs = [this.paths.shared, ...(opts.extraDirs || [])];
@@ -105,7 +149,7 @@ class Agents extends EventEmitter {
       prompt,
       cwd: path.join(this.paths.roles, id),
       model: chat ? this.config.chatModel : this.config.models[id],
-      sessionId: chat ? staff.chatSessionId : staff.sessionId,
+      sessionId,
       addDirs: chat ? (opts.extraDirs || []) : addDirs,
       tools: opts.tools || (chat ? [] : this.config.agentTools),
       maxSteps: chat ? (opts.tools ? 3 : 1) : (opts.quick ? this.config.maxSteps.quick : this.config.maxSteps.task),
@@ -131,17 +175,18 @@ class Agents extends EventEmitter {
     l.run = null;
     l.startedAt = null;
 
-    if (res.sessionId) {
+    if (res.sessionId && !res.sessionMissing) {
       if (chat) staff.chatSessionId = res.sessionId;
-      else staff.sessionId = res.sessionId;
+      else this._keepSession(staff, this._sessionKey(opts), res);
     }
     staff.lastActiveAt = new Date().toISOString();
     this.store.addUsage(id, { tokens: res.tokens, costUsd: res.costUsd });
-    this._setStatus(id, res.error && !res.stopped ? 'error' : 'idle');
+    // 이어갈 대화가 없어 새 대화로 다시 할 실행은 오류로 보이지 않게 한다
+    this._setStatus(id, res.error && !res.stopped && !res.sessionMissing ? 'error' : 'idle');
     this._emit('run_done', {
-      role: id, chat, ok: res.ok, mock: res.mock, model: res.model, sessionId: res.sessionId,
+      role: id, chat, ok: res.ok, mock: res.mock, model: res.model, sessionId: res.sessionId, ctx: res.ctx || 0,
       tokens: res.tokens, costUsd: res.costUsd, usageEstimated: !!res.usageEstimated, steps: res.steps, stopped: res.stopped,
-      error: res.error, text: res.text,
+      error: res.error, text: res.text, retrying: !!res.sessionMissing,
     });
     return res;
   }
@@ -183,6 +228,7 @@ class Agents extends EventEmitter {
     const s = this.store.staff(id);
     delete s.sessionId;
     delete s.chatSessionId;
+    delete s.sessions;
     this.store.save();
     this._emit('memory_reset', { role: id });
   }

@@ -9,7 +9,7 @@ const { readJson, deepMerge } = require('./config');
 // 화면에서 바꿀 수 있는 항목만 받는다
 const ALLOWED = new Set([
   'projectRoot', 'claudeBin', 'companyName', 'ceoName', 'roles', 'models', 'chatModel',
-  'maxSteps', 'testRetries', 'funLLM', 'ui', 'accounts', 'activeAccount',
+  'maxSteps', 'testRetries', 'funLLM', 'ui', 'accounts', 'activeAccount', 'sessionPerTask', 'maxContextK',
 ]);
 const UI_KEYS = { idleDelaySec: [5, 600], defaultZoom: [0.5, 3] };
 const SPEEDS = ['slow', 'normal', 'fast'];
@@ -54,6 +54,8 @@ function validate(patch) {
     out.maxSteps = m;
   }
   if ('funLLM' in out) out.funLLM = !!out.funLLM;
+  if ('sessionPerTask' in out) out.sessionPerTask = !!out.sessionPerTask;
+  if ('maxContextK' in out) out.maxContextK = intIn(out.maxContextK, 20, 800, '대화 길이 한도(k 토큰)');
   if ('ui' in out) {
     const u = {};
     for (const [k, v] of Object.entries(out.ui || {})) {

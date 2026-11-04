@@ -382,6 +382,7 @@ class Company extends EventEmitter {
     const res = await this.agents.ask(id, prompt, {
       quick: true,
       wait: true,
+      sessionKey: 'quick',
       refPath: proj.refPath || undefined,
       mockReply: () => `(MOCK) ${this.config.roles[id].title} 빠른 답: ${short(text, 30)}`,
     });
@@ -730,6 +731,7 @@ class Company extends EventEmitter {
 
     const res = await this.agents.ask(role, prompt, {
       wait: true,
+      sessionKey: t.id,
       refPath: proj.refPath || undefined,
       extraDirs: t.attachments.length ? [path.join(this.paths.shared, 'uploads')] : undefined,
       mockReply: () => this._mockReply(t, st),
@@ -776,6 +778,7 @@ class Company extends EventEmitter {
     const res = await this.agents.ask(st.role, `[업무 ${t.id}] 방금 결과의 판정이 답변에 없어. 다른 말 없이 ${options} 중 하나를 한 줄로만 답해.`, {
       wait: true,
       quick: true,
+      sessionKey: t.id,
       tools: [],
       mockReply: () => (st.kind === 'review' ? '판정: 반려' : '판정: 통과'),
     });
@@ -1020,6 +1023,7 @@ class Company extends EventEmitter {
         const s = this.store.staff(id);
         delete s.sessionId;
         delete s.chatSessionId;
+        delete s.sessions;
       }
       cleared.push('직원 기억');
     }
