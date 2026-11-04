@@ -115,8 +115,17 @@ test('4단계 설정·직원 관리 (MOCK)', async (t) => {
     assert.match(rep.prompt, /디자인 단계 건너뜀/);
   });
 
-  await t.test('채용: 디자인 입사 → 상태·PERSONA·멘션, 디자인 단계 실행, 개발이 시안을 참고', async () => {
-    let r = await call('POST', '/api/staff/designer/hire', { name: '' });
+  await t.test('채용: 최대 5명, 필수 직원(총괄·개발)은 해고 불가 → 디자인 입사, 디자인 단계 실행, 개발이 시안을 참고', async () => {
+    let r = await call('POST', '/api/staff/designer/hire', { name: '고은비' });
+    assert.strictEqual(r.status, 409, '5명이면 더 채용 못 함');
+    assert.match(r.data.error, /최대 5명/);
+    for (const id of ['pm', 'developer']) {
+      r = await call('POST', `/api/staff/${id}/fire`);
+      assert.strictEqual(r.status, 409);
+      assert.match(r.data.error, /필수 직원/);
+    }
+    assert.strictEqual((await call('POST', '/api/staff/reviewer/fire')).status, 200, '개발검토는 해고 가능');
+    r = await call('POST', '/api/staff/designer/hire', { name: '' });
     assert.strictEqual(r.status, 400);
     r = await call('POST', '/api/staff/designer/hire', { name: '나기획' });
     assert.strictEqual(r.status, 400, '이름 중복');
@@ -151,48 +160,60 @@ test('4단계 설정·직원 관리 (MOCK)', async (t) => {
     assert.ok(app.store.state.messages.some((m) => m.from === 'developer' && m.to === 'designer'), '개발 → 디자인 쪽지 전달');
   });
 
-  await t.test('휴가: 작업 중 거절, 휴가 대기 → 복귀 시 자동 재개, 쪽지는 복귀 후 전달, 총괄 불가', async () => {
-    assert.strictEqual((await call('POST', '/api/staff/pm/vacation')).status, 409);
-    assert.strictEqual((await call('POST', '/api/staff/pm/fire')).status, 409);
+  await t.test('휴가: 그 단계는 대체 방법으로 건너뜀, 쪽지는 전달 안 함, 일하는 중이면 마치고 떠남, 개발 휴가면 대표 판단', async () => {
+    assert.strictEqual((await call('POST', '/api/staff/pm/vacation')).status, 409, '총괄은 휴가 불가');
     let r = await call('POST', '/api/staff/tester/vacation');
-    assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual([r.status, r.data.state], [200, 'away']);
     assert.strictEqual((await staffOf(call, 'tester')).employment, 'vacation');
     r = await call('POST', '/api/chat', { text: '@임춘배 뭐해' });
     assert.strictEqual(r.status, 409);
     assert.match(r.data.error, /휴가/);
 
+    // 테스트 휴가 → 테스트 단계는 개발 자체 확인으로 대신, 보고서에 "테스트 생략"
     r = await call('POST', '/api/chat', { text: '[위험] [쪽지] 로직 수정', newTask: true });
     const id = r.data.taskId;
     await waitFor(() => app.company.task(id).status === 'waiting_approval');
     await call('POST', `/api/tasks/${id}/approve`);
-    await waitFor(() => app.company.task(id).status === 'vacation_wait', { label: '휴가 대기' });
+    await waitFor(() => app.company.task(id).status === 'done', { label: '테스트 건너뛰고 완료' });
     const t1 = app.company.task(id);
-    assert.strictEqual(t1.waitingFor, 'tester');
-    assert.match(t1.decision.reason, /휴가 중/);
-    assert.strictEqual(app.store.state.inbox.tester.length, 1, '휴가 중 받은 쪽지는 보관');
-    // 휴가 대기 중에도 다른 업무는 진행
-    r = await call('POST', '/api/chat', { text: '[조사] 다른 일', newTask: true });
-    await waitFor(() => app.company.task(r.data.taskId).status === 'done', { label: '다른 업무' });
+    assert.ok(t1.stages.find((x) => x.kind === 'test').skipped);
+    assert.ok(t1.outputs.some((o) => o.kind === 'skip' && /테스트 생략/.test(o.text)));
+    const dev = runner.calls.find((c) => c.role === 'developer' && c.prompt.includes(id));
+    assert.match(dev.prompt, /테스트 임춘배 휴가 중이라 테스트 단계를 건너뜀/);
+    const rep = runner.calls.filter((c) => c.role === 'pm' && c.prompt.includes(id)).pop();
+    assert.match(rep.prompt, /"테스트 생략"이라고 꼭 적어/);
+    assert.strictEqual((app.store.state.inbox.tester || []).length, 0, '휴가자에게 쪽지 전달 안 함');
+    assert.ok(app.store.state.messages.some((m) => m.taskId === id && /휴가 중이라 쪽지를 전달하지 못함/.test(m.text)));
+    assert.ok(!runner.calls.some((c) => c.role === 'tester' && c.prompt.includes(id)));
+    assert.strictEqual((await call('POST', '/api/staff/tester/return')).status, 200);
 
-    r = await call('POST', '/api/staff/tester/return');
-    assert.strictEqual(r.status, 200);
-    await waitFor(() => app.company.task(id).status === 'done', { label: '복귀 후 재개' });
-    const tc = runner.calls.find((c) => c.role === 'tester' && c.prompt.includes(id));
-    assert.match(tc.prompt, /받은 쪽지:[\s\S]*calc\.js 바꿨어/);
-
-    // 작업 중이면 휴가·해고 거절
-    app.runner = runner;
-    runner.delayMs = 200;
+    // 일하는 중에 휴가를 보내면 하던 일을 마치고 떠남
+    runner.delayMs = 150;
     const p = call('POST', '/api/chat', { text: '@개발 잠깐 봐줘' });
     await waitFor(() => app.agents.isBusy('developer'));
-    assert.strictEqual((await call('POST', '/api/staff/developer/vacation')).status, 409);
-    assert.strictEqual((await call('POST', '/api/staff/developer/fire')).status, 409);
+    r = await call('POST', '/api/staff/developer/vacation');
+    assert.deepStrictEqual([r.status, r.data.state], [200, 'leaving']);
+    assert.strictEqual((await staffOf(call, 'developer')).vacationState, 'leaving');
     await p;
-    await waitFor(() => !app.agents.isBusy('developer'));
+    await waitFor(() => app.store.state.messages.some((m) => /빠른 작업/.test(m.kind) && m.from === 'developer'), { label: '하던 일 마침' });
+    await waitFor(() => (app.store.state.vacation.developer || {}).state === 'away', { label: '떠남' });
+    assert.ok(app.store.state.messages.some((m) => /하던 일을 마치고 휴가를 떠남/.test(m.text)));
     runner.delayMs = 5;
+    assert.strictEqual((await call('POST', '/api/chat', { text: '@개발 하나 더' })).status, 409, '떠난 뒤 새 요청은 거절');
+
+    // 개발이 휴가면 개발 착수 대신 대표 판단 → 복귀 후 지시로 재개
+    r = await call('POST', '/api/chat', { text: '[단순] 문구 수정', newTask: true });
+    const id2 = r.data.taskId;
+    await waitFor(() => app.company.task(id2).status === 'waiting_approval');
+    await call('POST', `/api/tasks/${id2}/approve`);
+    await waitFor(() => app.company.task(id2).status === 'needs_decision', { label: '개발 휴가로 판단 요청' });
+    assert.match(app.company.task(id2).decision.reason, /개발 마금례 휴가 중이라 개발에 착수할 수 없음/);
+    await call('POST', '/api/staff/developer/return');
+    await call('POST', '/api/chat', { text: '개발 복귀했으니 이어서 해줘' });
+    await waitFor(() => app.company.task(id2).status === 'done', { label: '복귀 후 재개' });
   });
 
-  await t.test('해고: 기억 삭제·공석, 필수 자리 공석이면 판단 요청 → 채용 후 지시로 재개', async () => {
+  await t.test('해고·공석: 기억 삭제, 테스트·기획 공석은 대체 방법으로 건너뜀(멈추지 않음)', async () => {
     app.store.staff('tester').sessionId = 'old-session';
     let r = await call('POST', '/api/staff/tester/fire');
     assert.strictEqual(r.status, 200);
@@ -206,31 +227,26 @@ test('4단계 설정·직원 관리 (MOCK)', async (t) => {
     const id = r.data.taskId;
     await waitFor(() => app.company.task(id).status === 'waiting_approval');
     await call('POST', `/api/tasks/${id}/approve`);
-    await waitFor(() => app.company.task(id).status === 'needs_decision', { label: '판단 요청' });
-    assert.match(app.company.task(id).decision.reason, /테스트 자리가 비어 있음/);
+    await waitFor(() => app.company.task(id).status === 'done', { label: '테스트 공석이어도 완료' });
+    assert.ok(app.company.task(id).outputs.some((o) => o.kind === 'skip' && /테스트 자리가 공석/.test(o.text)));
+
+    // 기획 공석: 총괄 정리 요구사항으로 진행
+    assert.strictEqual((await call('POST', '/api/staff/analyst/fire')).status, 200);
+    r = await call('POST', '/api/chat', { text: '[조사] 구조 정리', newTask: true });
+    const id2 = r.data.taskId;
+    await waitFor(() => app.company.task(id2).status === 'done', { label: '기획 공석이어도 완료' });
+    const plan = runner.calls.find((c) => c.role === 'pm' && c.prompt.includes(id2)).prompt;
+    assert.match(plan, /공석·휴가 중인 역할/);
+    assert.match(plan, /기획 자리가 공석 → 그 단계는 건너뜀/);
+    assert.match(plan, /briefs\.analyst에 요구사항/);
+    const skip = app.company.task(id2).outputs.find((o) => o.kind === 'skip');
+    assert.match(skip.text, /총괄 정리 요구사항: 조사해줘/);
+    assert.ok(!runner.calls.some((c) => c.role === 'analyst' && c.prompt.includes(id2)));
 
     r = await call('POST', '/api/staff/tester/hire', { name: '임새봄', gender: '여', character: 4, color: '#D9706A' });
     assert.strictEqual(r.status, 200);
-    await call('POST', '/api/chat', { text: '새 테스트 담당 왔으니 이어서 해줘' });
-    await waitFor(() => app.company.task(id).status === 'done', { label: '채용 후 재개' });
-    const tc = runner.calls.filter((c) => c.role === 'tester').pop();
-    assert.strictEqual(tc.prompt.includes('old-session'), false);
     assert.match(persona(env, 'tester'), /나: 테스트 담당 임새봄/);
-  });
-
-  await t.test('휴가 대기 중 해고하면 대표 판단으로 넘어감', async () => {
-    await call('POST', '/api/staff/designer/vacation');
-    let r = await call('POST', '/api/chat', { text: '[조사] [디자인] 시안 포함 정리', newTask: true });
-    const id = r.data.taskId;
-    await waitFor(() => app.company.task(id).status === 'done', { label: '디자인 휴가면 건너뜀' });
-    assert.ok(app.company.task(id).outputs.some((o) => o.kind === 'skip' && /휴가/.test(o.text)));
-
-    await call('POST', '/api/staff/reviewer/vacation');
-    r = await call('POST', '/api/chat', { text: '[조사] [검토] 검토 포함', newTask: true });
-    const id2 = r.data.taskId;
-    await waitFor(() => app.company.task(id2).status === 'vacation_wait');
-    await call('POST', '/api/staff/reviewer/fire');
-    assert.strictEqual(app.company.task(id2).status, 'needs_decision');
+    assert.strictEqual(app.store.staff('tester').sessionId, undefined, '새 직원은 기억 없이 시작');
   });
 
   await t.test('Claude 계정: 목록·추가·사용·삭제, API 키는 화면에 끝 4자리만', async () => {
@@ -270,7 +286,7 @@ test('4단계 설정·직원 관리 (MOCK)', async (t) => {
     await call('POST', '/api/staff/developer/vacation');
     const r = await call('POST', '/api/reset', {});
     assert.deepStrictEqual(r.data.cleared, ['업무 기록', '직원 기억', '업무 산출물', '사용량']);
-    assert.strictEqual((await staffOf(call, 'designer')).name, '고은비');
+    assert.strictEqual((await staffOf(call, 'tester')).name, '임새봄');
     assert.strictEqual((await staffOf(call, 'developer')).employment, 'vacation');
     assert.strictEqual(local(env).accounts.length, 2);
   });

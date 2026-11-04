@@ -35,6 +35,7 @@ test('해고 기록·AI 계정·디자인 시안 (MOCK)', async (t) => {
   const local = () => JSON.parse(fs.readFileSync(path.join(env.root, 'config.local.json'), 'utf8'));
 
   await t.test('해고한 직원의 지난 쪽지는 그때 이름과 퇴사로 남고, 재채용은 새 기록', async () => {
+    assert.strictEqual((await call('POST', '/api/staff/reviewer/fire')).status, 200, '5명이라 한 명 자리를 비움');
     await call('POST', '/api/staff/designer/hire', { name: '고은비', gender: '여', character: 3, color: '#D46A92', toneMemo: '바뀐 말투' });
     await call('POST', '/api/chat', { text: '@고은비 안녕' });
     await waitFor(() => app.store.state.messages.some((m) => m.from === 'designer'));

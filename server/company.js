@@ -8,7 +8,7 @@
 //       simple  : (디자인) → 승인 → 개발 → (검토) → (테스트) → 보고
 //       risky   : 기획 → (디자인) → 승인 → 개발 → (검토) → 테스트 → 보고
 //  3) 테스트 실패·검토 반려는 앞 담당으로 되돌리고, 상한을 넘으면 대표 판단을 요청한다.
-//  4) 필요한 자리가 공석이면 대표 판단 요청, 휴가면 '휴가 대기'(복귀 시 재개). 디자인은 공석·휴가면 건너뜀.
+//  4) 공석·휴가인 자리의 단계는 대체 방법으로 건너뛰고 보고서에 적는다(ABSENT_GUIDE). 개발이 없으면 대표 판단 요청.
 //  업무는 한 번에 하나씩. 승인·판단·휴가 대기 중인 업무는 다음 업무를 막지 않는다.
 
 const fs = require('fs');
@@ -17,6 +17,14 @@ const { EventEmitter } = require('events');
 const { ROLE_IDS } = require('./config');
 const { parseNotes, parseVerdict, parsePlan } = require('./notes');
 const { today } = require('./store');
+
+// 공석·휴가인 자리의 단계를 건너뛸 때 대신하는 방법 (참고 저장소 v0.6.0 규칙). 개발은 대신할 수 없다
+const ABSENT_GUIDE = {
+  analyst: '총괄이 정리한 요구사항으로 다음 단계를 진행함',
+  designer: '화면 문구는 기획 또는 개발이 정함',
+  reviewer: '개발의 자체 분석·위험 점검으로 대신함',
+  tester: '개발의 자체 확인으로 대신함. 보고서에 "테스트 생략"을 적을 것',
+};
 
 const OPEN = new Set(['queued', 'running', 'paused', 'waiting_approval', 'needs_decision', 'interrupted', 'vacation_wait']);
 const MAX_ATTACH = 10;
@@ -710,28 +718,24 @@ class Company extends EventEmitter {
         return;
       }
 
-      if (st.role && st.role !== 'pm') {
-        const emp = this.agents.employment(st.role);
-        const r = this.config.roles[st.role];
-        if (emp !== 'employed' && st.role === 'designer') {
-          // 디자인은 선택 단계: 공석·휴가면 건너뛰고 보고서에 남긴다
-          const why = emp === 'vacant' ? '디자인 자리가 공석' : `디자인 담당 ${r.name} 휴가 중`;
-          t.outputs.push({ stage: t.stageIndex, role: st.role, kind: 'skip', text: `디자인 단계 건너뜀 (${why})`, at: new Date().toISOString() });
-          this.msg('pm', 'ceo', '메모', `${t.id} 디자인 단계 건너뜀: ${why}`, { projectId: t.projectId, taskId: t.id });
-          st.skipped = why;
-          t.stageIndex++;
-          this._emitTask(t);
-          continue;
+      if (st.role && st.role !== 'pm' && this.agents.employment(st.role) !== 'employed') {
+        const why = this._absentText(st.role);
+        if (st.role === 'developer') {
+          return this._needsDecision(t, `${why}이라 개발에 착수할 수 없음. 복귀시키거나 일정을 조정한 뒤 지시하면 이어서 진행함`);
         }
-        if (emp === 'vacant') return this._needsDecision(t, `${r.title} 자리가 비어 있음. 설정 > 직원 설정에서 채용한 뒤 지시하면 이어서 진행함`);
-        if (emp === 'vacation') {
-          t.status = 'vacation_wait';
-          t.waitingFor = st.role;
-          t.decision = { reason: `${r.title} ${r.name} 휴가 중. 복귀하면 이어서 진행함`, at: new Date().toISOString() };
-          this.msg('pm', 'ceo', '메모', `${t.id} 휴가 대기: ${t.decision.reason}`, { projectId: t.projectId, taskId: t.id });
-          this._emitTask(t);
-          return;
+        // 공석·휴가: 대체 방법으로 건너뛰고 보고서에 남긴다
+        const title = this.config.roles[st.role].title;
+        let text = `${title} 단계 건너뜀 (${why}). ${ABSENT_GUIDE[st.role]}`;
+        if (st.role === 'analyst') {
+          const brief = t.plan && t.plan.briefs && t.plan.briefs.analyst;
+          text += `\n총괄 정리 요구사항: ${brief || t.instruction}`;
         }
+        t.outputs.push({ stage: t.stageIndex, role: st.role, kind: 'skip', text, at: new Date().toISOString() });
+        this.msg('pm', 'ceo', '메모', `${t.id} ${title} 단계 건너뜀: ${why}. ${ABSENT_GUIDE[st.role]}`, { projectId: t.projectId, taskId: t.id });
+        st.skipped = why;
+        t.stageIndex++;
+        this._emitTask(t);
+        continue;
       }
 
       const out = await this._runStage(t, st);
@@ -870,8 +874,8 @@ class Company extends EventEmitter {
     const { notes, errors, body } = parseNotes(res.text, { resolveName: (n) => this._roleByName(n) });
     for (const n of notes) {
       if (n.to === role) continue;
-      if (n.to !== 'ceo' && this.agents.employment(n.to) === 'vacant') {
-        this._noteProblem(t, role, `${this.config.roles[n.to].title} 자리가 비어 있어 쪽지를 전달하지 못함: ${short(n.text, 80)}`);
+      if (n.to !== 'ceo' && this.agents.employment(n.to) !== 'employed') {
+        this._noteProblem(t, role, `${this._absentText(n.to)}이라 쪽지를 전달하지 못함: ${short(n.text, 80)}`);
         continue;
       }
       if (n.to !== 'ceo') (this.state.inbox[n.to] ||= []).push({ from: role, kind: n.kind, text: n.text, taskId: t.id });
@@ -917,6 +921,22 @@ class Company extends EventEmitter {
   _roleByName(name) {
     const n = String(name).split(/[\s(]/)[0];
     return ROLE_IDS.find((id) => this.agents.employment(id) !== 'vacant' && this.config.roles[id].name === n) || null;
+  }
+
+  // "기획 자리가 공석" / "테스트 임춘배 휴가 중"
+  _absentText(id) {
+    const r = this.config.roles[id];
+    return this.agents.employment(id) === 'vacant' ? `${r.title} 자리가 공석` : `${r.title} ${r.name} 휴가 중`;
+  }
+
+  // 지시문에 넣는 공석·휴가 안내 (총괄 계획·보고용)
+  _absentLines() {
+    const out = [];
+    for (const id of ROLE_IDS) {
+      if (id === 'pm' || this.agents.employment(id) === 'employed') continue;
+      out.push(`- ${this._absentText(id)} → ${id === 'developer' ? '개발 착수 불가(대표 판단 필요)' : `그 단계는 건너뜀: ${ABSENT_GUIDE[id]}`}`);
+    }
+    return out;
   }
 
   _seatText(id) {
@@ -986,6 +1006,10 @@ class Company extends EventEmitter {
           `design: ${ceo}이 디자인을 요청했거나 화면·문서 모양이 중요한 업무면 true (기획 다음, 승인·개발 전에 시안을 만듦). `
             + `지금 디자인 담당: ${this._seatText('designer')}`,
           'briefs: 맡길 담당(analyst, designer, developer, reviewer, tester)별 한두 문장 지시.',
+          ...(this._absentLines().length
+            ? ['공석·휴가 중인 역할 (그 단계는 서버가 대체 방법으로 건너뜀):', ...this._absentLines(),
+              '기획이 없으면 briefs.analyst에 요구사항을 짧게 정리해 둬. 다음 담당이 그걸 받음.']
+            : []),
           '아래 형식의 JSON 하나를 ```json 블록으로 출력해. 그 밖의 말은 한 줄 이하.',
           '```json',
           '{"type":"research","title":"20자 이내 제목","review":false,"design":false,"test":false,"briefs":{"analyst":"..."}}',
@@ -998,6 +1022,10 @@ class Company extends EventEmitter {
           L.push('할 일: 참고 경로의 소스를 직접 수정해. git 쓰기는 하지 마. 답에 바꾼 파일 목록과 이유를 짧게.');
           if (t.approval && t.approval.state === 'approved' && t.approval.comment) L.push(`${ceo} 승인 코멘트(꼭 반영): ${t.approval.comment}`);
           if (t.outputs.some((o) => o.role === 'designer' && o.kind === 'work')) L.push('디자인 시안이 있으면 그 파일을 읽고 시안대로 반영해.');
+          const later = t.stages.slice(t.stageIndex + 1);
+          const absent = (kind, role) => later.some((x) => x.kind === kind) && this.agents.employment(role) !== 'employed';
+          if (absent('review', 'reviewer')) L.push(`${this._absentText('reviewer')}이라 검토 단계를 건너뜀. 바꿀 범위와 위험을 스스로 짧게 분석해 답에 적어.`);
+          if (absent('test', 'tester')) L.push(`${this._absentText('tester')}이라 테스트 단계를 건너뜀. 참고 경로에서 테스트를 직접 돌려 결과를 답에 적어.`);
         } else if (st.role === 'designer') {
           L.push(
             '할 일: 화면·문서 시안을 업무 폴더에 1페이지 이내 Markdown 파일로 남겨. 소스는 고치지 마.',
@@ -1027,6 +1055,9 @@ class Company extends EventEmitter {
         L.push(
           `할 일: 최종 보고서를 ${path.join(dir, 'report.md')} 에 써.`,
           '형식: 개조식 1페이지. 요약 / 한 일 / 변경 파일 목록 / 남은 일·주의.',
+          ...(t.outputs.some((o) => o.kind === 'skip')
+            ? ['건너뛴 단계와 이유를 보고서에 적어.' + (t.stages.some((x) => x.kind === 'test' && x.skipped) ? ' 테스트를 건너뛰었으니 "테스트 생략"이라고 꼭 적어.' : '')]
+            : []),
           `그리고 ${ceo}께 3줄 이내로 요약해서 답해.`,
         );
         break;

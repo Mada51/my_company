@@ -276,8 +276,8 @@ function confirmTwice(btn, fn, prompt = '4초 안에 한 번 더 누르면 실�
 
 async function setVacation(id, on) {
   try {
-    await api('POST', `/api/staff/${id}/${on ? 'vacation' : 'return'}`);
-    toast(on ? `${who(id).label} 휴가 보냄` : `${who(id).label} 복귀`);
+    const r = await api('POST', `/api/staff/${id}/${on ? 'vacation' : 'return'}`);
+    toast(!on ? `${who(id).label} 복귀` : r.state === 'leaving' ? `${who(id).label} 하던 일을 마치고 휴가를 떠나요` : `${who(id).label} 휴가 보냄`);
   } catch (e) {
     toast(e.message, 'err');
   }
@@ -358,6 +358,7 @@ const SETTINGS_RENDER = {
 
   staff(body, st) {
     const staff = S.state.staff;
+    const headcount = staff.filter((x) => x.employment !== 'vacant').length;
     const draft = Object.fromEntries(staff.map((s) => [s.id, { name: s.name, gender: s.gender || '여', character: s.character || 0, color: s.color, toneMemo: s.toneMemo || '' }]));
     const used = (k, id) => staff.filter((x) => x.id !== id && x.employment !== 'vacant').map((x) => draft[x.id][k]);
     for (const s of staff) {
@@ -375,16 +376,19 @@ const SETTINGS_RENDER = {
         <div class="sc-head"><canvas class="sc-por" width="32" height="48"></canvas>
           <span class="nametag" style="background:${d.color}">${esc(s.title)} ${esc(d.name || '(공석)')}</span>
           <span class="pill ${s.employment}">${EMP_KO[s.employment]}</span><span class="spacer"></span>
-          ${vacant ? '' : s.id === 'pm' ? '<span class="dim">총괄은 해고·휴가 불가</span>'
-            : `<button class="ghost-btn" data-act="vac">${s.employment === 'vacation' ? '복귀' : '휴가 보내기'}</button><button class="danger" data-act="fire">해고</button>`}</div>
+          ${vacant ? '' : s.id === 'pm' ? '<span class="dim">총괄은 필수 직원 · 해고·휴가 불가</span>'
+            : `<button class="ghost-btn" data-act="vac">${s.employment === 'vacation' ? '복귀' : '휴가 보내기'}</button>${s.id === 'developer' ? '<span class="dim">개발은 필수 직원 · 해고 불가</span>'
+              : `<button class="danger" data-act="fire" ${headcount <= 2 ? `disabled title="직원은 최소 2명이 필요해요"` : ''}>해고</button>`}`}</div>
         <div class="row"><label>이름</label><input data-f="name" value="${esc(d.name)}" placeholder="${vacant ? '새 직원 이름' : ''}">
           <select data-f="gender">${['여', '남'].map((g) => `<option ${g === d.gender ? 'selected' : ''}>${g}</option>`).join('')}</select></div>
         <div class="row"><label>캐릭터</label><div class="chars">${[...Array(12).keys()].map((i) => `<canvas width="32" height="48" data-ch="${i}" class="${i === d.character ? 'on' : ''}" title="캐릭터 ${i + 1}"></canvas>`).join('')}</div></div>
         <div class="row"><label>이름표 색</label><div class="swatches">${st.palette.map((c) => `<button data-color="${c}" class="${c === d.color ? 'on' : ''}" style="background:${c}" title="${COLOR_NAMES[c] || c}"></button>`).join('')}</div></div>
         <div class="row"><label>말투 메모</label><input data-f="toneMemo" value="${esc(d.toneMemo)}" placeholder="성격·입버릇"></div>
-        ${vacant ? '<div class="foot"><button class="primary" data-act="hire">채용</button></div>' : ''}</div>`;
+        ${vacant ? `<div class="foot">${headcount >= 5 ? '<span class="dim">직원은 최대 5명이에요. 한 명을 해고해야 채용할 수 있어요</span>' : ''}<button class="primary" data-act="hire" ${headcount >= 5 ? 'disabled' : ''}>채용</button></div>` : ''}</div>`;
     };
     body.innerHTML = `<h3>직원 설정</h3><p class="dim">저장하면 사무실 캐릭터·이름표·이름이 바로 바뀌고, 역할 폴더의 PERSONA.md가 다시 만들어져요.</p>
+      <p class="dim">직원은 2~5명(지금 ${headcount}명). 총괄·개발은 필수예요. 빈 자리와 휴가 중인 자리의 단계는 다른 방법으로 대신하고 보고서에 적어요(개발이 없으면 대표 판단).</p>
+      ${headcount > 5 ? `<p class="warn-text">지금 직원이 ${headcount}명이라 최대 5명을 넘어요. 그대로 일할 수는 있지만, 새로 채용하려면 먼저 해고해야 해요.</p>` : ''}
       ${staff.map(card).join('')}
       <div class="foot"><button class="primary" id="stSave">직원 설정 저장</button></div>
       <div class="danger-zone"><h4>전체 기억 초기화</h4><p class="dim">모든 직원의 업무·사적 대화 기억을 지워요. 작업 중인 직원은 건너뛰어요.</p>
@@ -1181,6 +1185,7 @@ function renderDashboard() {
     t.status === 'vacation_wait' ? `<span class="flag appr">휴가 대기: ${esc(who(t.waitingFor).label)}</span>` : '',
   ].join('');
   const nowDoing = (s) => {
+    if (s.employment === 'vacation' && s.vacationState === 'leaving') return '휴가 가는 중 (하던 일을 마치면 떠남)';
     if (s.employment === 'vacation') return `휴가 중${s.vacationSince ? ` (${elapsed(s.vacationSince)}째)` : ''}`;
     const cur = S.tasks.find((t) => t.current && t.current.role === s.id && t.status === 'running');
     if (cur) return `${cur.id} ${cur.title} · ${STAGE_KO[cur.current.kind] || '작업'}`;
@@ -1193,8 +1198,9 @@ function renderDashboard() {
     const cur = S.tasks.find((t) => t.current && t.current.role === s.id && t.status === 'running');
     const acts = busyStatus(s.status) ? (s.activity || []).filter((a) => TOOL_KINDS.has(a.kind)).slice(-3) : [];
     const tok = (u.byRole && u.byRole[s.id]) || { tokens: 0 };
-    const stLabel = s.employment === 'vacation' ? '휴가' : STATUS_KO[s.status] || s.status;
-    return `<div class="s-card ${s.employment === 'vacation' ? 'off' : busyStatus(s.status) ? 'busy' : ''}" style="--c:${s.color}" data-sid="${s.id}">
+    const away = s.employment === 'vacation' && s.vacationState !== 'leaving';
+    const stLabel = away ? '휴가' : s.employment === 'vacation' ? `휴가 가는 중 · ${STATUS_KO[s.status] || s.status}` : STATUS_KO[s.status] || s.status;
+    return `<div class="s-card ${away ? 'off' : busyStatus(s.status) ? 'busy' : ''}" style="--c:${s.color}" data-sid="${s.id}">
       <canvas width="32" height="48" data-por="${s.character || 0}"></canvas>
       <div class="s-main">
         <div class="s-top"><b style="color:${s.color}">${esc(s.title)} ${esc(s.name)}</b><span class="pill ${s.employment === 'vacation' ? 'vacation' : s.status}">${stLabel}</span></div>

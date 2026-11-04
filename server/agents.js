@@ -5,7 +5,7 @@
 const path = require('path');
 const { EventEmitter } = require('events');
 const { ROLE_IDS } = require('./config');
-const { employment } = require('./staff');
+const { employment, vacationState } = require('./staff');
 
 const TOOL_KINDS = new Set(['read', 'edit', 'command', 'tool', 'blocked']);
 const KEEP_SESSIONS = 6; // 직원마다 보관하는 업무 대화 수 (최근 것부터)
@@ -37,6 +37,7 @@ class Agents extends EventEmitter {
       return {
         id, title: r.title, name: r.name, color: r.color, gender: r.gender || null, character: r.character ?? 0,
         toneMemo: r.toneMemo || '', employment: this.employment(id), vacationSince: vac ? vac.since : null,
+        vacationState: vacationState(this.store.state, id),
         // 최근 작업 = 실제 도구 호출 3개 (대시보드 직원 카드), 생각은 따로
         status: l.status, activity: l.activity.filter((a) => TOOL_KINDS.has(a.kind)).slice(-3),
         lastThought: (l.activity.filter((a) => a.kind === 'thinking').pop() || {}).text || null, startedAt: l.startedAt,

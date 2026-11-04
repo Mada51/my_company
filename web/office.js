@@ -242,7 +242,8 @@
     setStaff(list) {
       this.seatSigns = {};
       for (const s of list) {
-        if (s.employment && s.employment !== 'employed') {
+        // 휴가 가는 중(하던 일 마치는 중)에는 아직 사무실에 있다
+        if (s.employment === 'vacant' || (s.employment === 'vacation' && s.vacationState !== 'leaving')) {
           this.seatSigns[s.id] = s.employment;
           const gone = this.chars.get(s.id);
           if (gone) {
