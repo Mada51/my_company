@@ -1,0 +1,20 @@
+{
+  "name": "ciny-company",
+  "version": "0.1.0",
+  "private": true,
+  "description": "역할별 Claude Code 직원들이 일하는 도트 사무실",
+  "author": "ciny",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server/launcher.js start",
+    "start:mock": "node server/launcher.js start --mock",
+    "stop": "node server/launcher.js stop",
+    "status": "node server/launcher.js status",
+    "dev": "node server/index.js",
+    "dev:mock": "node server/index.js --mock",
+    "test": "node --test tests/*.test.js",
+    "sandbox": "node tools/make-sandbox.js"
+  }
+}

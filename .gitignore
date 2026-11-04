@@ -1,0 +1,10 @@
+node_modules/
+config.local.json
+data/
+logs/
+shared/
+sandbox/
+roles/*/PERSONA.md
+roles/*/.claude/
+roles/*/outputs/
+.DS_Store

@@ -1,0 +1,29 @@
+# v*.*.* 태그를 푸시하면 버전 확인 → '미배포'면 중단 → JS 문법 검사 → 릴리스 노트 추출 → GitHub 릴리스 생성
+name: release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 버전 확인 (태그 = package.json, CHANGELOG 배포 상태)
+        run: node tools/release-notes.js --check "${GITHUB_REF_NAME}"
+      - name: JS 문법 검사
+        run: |
+          for f in server/*.js server/hooks/*.js web/*.js tools/*.js; do node --check "$f"; done
+      - name: 릴리스 노트 추출
+        run: node tools/release-notes.js "${GITHUB_REF_NAME}" > release-notes.md
+      - name: 릴리스 만들기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file release-notes.md
