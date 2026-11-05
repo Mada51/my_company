@@ -75,7 +75,8 @@ class Agents extends EventEmitter {
   // 한 역할에게 한 번 실행을 맡긴다. 같은 역할은 한 번에 하나씩만 실행한다.
   // opts: { chat: 사적 대화, quick: 빠른 작업, refPath: 참고 경로, tools: 도구 목록 덮어쓰기,
   //         wait: 작업 중이면 기다렸다가 실행(없으면 바로 오류), mockReply, extraDirs,
-  //         sessionKey: 업무 대화 구분 (업무 ID, 'quick' 등). 업무마다 대화를 따로 둔다 }
+  //         sessionKey: 업무 대화 구분 (업무 ID, 'quick' 등). 업무마다 대화를 따로 둔다,
+  //         taskId: 활동 기록에 남길 업무 ID (다시보기) }
   async ask(id, prompt, opts = {}) {
     if (!ROLE_IDS.includes(id)) throw new Error(`없는 역할: ${id}`);
     const emp = this.employment(id);
@@ -160,6 +161,8 @@ class Agents extends EventEmitter {
       mockReply: opts.mockReply,
     });
 
+    // 업무 다시보기용: 업무 실행의 활동 기록에 업무 ID를 남긴다
+    const tag = opts.taskId ? { taskId: opts.taskId } : {};
     const l = this.live[id];
     l.run = run;
     l.startedAt = new Date().toISOString();
@@ -172,7 +175,7 @@ class Agents extends EventEmitter {
       if (l.activity.length > 20) l.activity.shift();
       if (a.kind === 'read' || a.kind === 'edit' || a.kind === 'command') this._setStatus(id, 'working');
       else if (a.kind === 'thinking' && !chat) this._setStatus(id, 'thinking');
-      this._emit(a.kind === 'blocked' ? 'guard_block' : 'activity', { role: id, ...item });
+      this._emit(a.kind === 'blocked' ? 'guard_block' : 'activity', { role: id, ...tag, ...item });
     });
 
     const res = await run.done;
@@ -190,7 +193,7 @@ class Agents extends EventEmitter {
     // 이어갈 대화가 없어 새 대화로 다시 할 실행, 사용 한도에 걸린 실행은 직원 오류로 보이지 않게 한다
     this._setStatus(id, res.error && !res.stopped && !res.sessionMissing && !res.limited ? 'error' : 'idle');
     this._emit('run_done', {
-      role: id, chat, ok: res.ok, mock: res.mock, model: res.model, sessionId: res.sessionId, ctx: res.ctx || 0,
+      role: id, ...tag, chat, ok: res.ok, mock: res.mock, model: res.model, sessionId: res.sessionId, ctx: res.ctx || 0,
       tokens: res.tokens, costUsd: res.costUsd, usageEstimated: !!res.usageEstimated, steps: res.steps, stopped: res.stopped,
       error: res.error, text: res.text, retrying: !!res.sessionMissing,
       limited: !!res.limited, limitResetAt: res.limitResetAt || null,

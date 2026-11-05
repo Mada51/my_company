@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ciny company</title>
+<title>포켓 컴퍼니</title>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header id="top">
-  <div class="brand"><img src="logo.svg" alt="" width="26" height="26"><b id="company">ciny company</b><span id="ver" class="dim"></span><span id="mode" class="mode"></span></div>
+  <div class="brand"><img src="logo.svg" alt="" width="26" height="26"><b id="company">포켓 컴퍼니</b><span id="ver" class="dim"></span><span id="mode" class="mode"></span></div>
   <div class="proj">
     <button id="projBtn" class="proj-btn" title="프로젝트 전환"><span class="task-id" id="projId"></span> <span id="projName">프로젝트</span> ▾</button>
     <div id="projMenu" class="menu hidden"></div>
@@ -52,6 +52,7 @@
       <div class="chat">
         <button id="attachBtn" class="icon-btn" title="파일 첨부 (끌어다 놓기·붙여넣기도 됨)">📎</button>
         <input type="file" id="fileInput" multiple hidden>
+        <button id="micBtn" class="icon-btn hidden" title="음성 입력 (한국어). 다시 누르면 멈춤">🎤</button>
         <div class="input-wrap">
           <textarea id="chatInput" rows="1"></textarea>
           <div id="mention" class="menu mention hidden"></div>

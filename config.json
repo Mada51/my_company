@@ -1,7 +1,7 @@
 {
   "port": 7777,
   "claudeBin": "claude",
-  "companyName": "ciny company",
+  "companyName": "포켓 컴퍼니",
   "ceoName": "조이",
   "roles": {
     "pm":        { "title": "총괄",     "name": "지화자", "gender": "여", "character": 0, "color": "#A8862A",
@@ -34,7 +34,8 @@
   "funLLM": true,
   "ui": { "idleDelaySec": 25, "bubbleSpeed": "normal", "defaultZoom": 1, "messengerCollapsed": false,
     "notifySound": true,
-    "notifyDesktop": true },
+    "notifyDesktop": true,
+    "voiceInput": true },
   "accounts": [{ "id": "default", "name": "이 PC 로그인", "type": "subscription", "configDir": null }],
   "activeAccount": "default",
   "agentTools": ["Bash", "Read", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"]

@@ -24,9 +24,13 @@ const APP_VERSION = (() => {
   try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version; } catch { return '0.0.0'; }
 })();
 // 화면-서버 호환 번호: 화면 파일과 서버 파일이 같은 시점 것인지 확인용. web/app.js의 CLIENT_VERSION과 맞출 것
-const SERVER_VERSION = 5;
+const SERVER_VERSION = 6;
 
 const MAX_UPLOAD = 50 * 1024 * 1024;
+// 직원이 만든 HTML·SVG(디자인 시안 등)는 격리해서 연다: 스크립트·외부 요청 없이, 이 앱과 다른 출처로.
+// 그래야 시안 안의 코드가 이 앱의 API(승인·설정 등)를 부르지 못한다.
+const ISOLATE = /\.(html?|svg|xml)$/i;
+const ISOLATE_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -171,6 +175,8 @@ function createServer({ root = ROOT, mock = false, runner } = {}) {
         'Content-Length': st.size,
         'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(name)}`,
         'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        ...(ISOLATE.test(file) ? { 'Content-Security-Policy': ISOLATE_CSP } : {}),
       });
       fs.createReadStream(file).pipe(res);
     });
@@ -260,6 +266,7 @@ function createServer({ root = ROOT, mock = false, runner } = {}) {
   route('POST', /^\/api\/tasks\/(T-\d+)\/cancel$/, (req, url, res, [id]) => company.cancel(id));
   route('POST', /^\/api\/tasks\/(T-\d+)\/report-seen$/, (req, url, res, [id]) => company.markReportSeen(id));
   route('POST', /^\/api\/tasks\/(T-\d+)\/undo$/, (req, url, res, [id]) => company.undoChanges(id));
+  route('GET', /^\/api\/tasks\/(T-\d+)\/replay$/, (req, url, res, [id]) => company.replay(id));
 
   // 직원 (검증용 직접 지시 포함)
   route('POST', /^\/api\/agents\/([a-z]+)\/(ask|stop|reset-memory)$/, async (req, url, res, [id, action]) => {
@@ -301,7 +308,7 @@ function createServer({ root = ROOT, mock = false, runner } = {}) {
       claudeVersion = r.status === 0 ? r.stdout.trim() : '';
     }
     return {
-      app: APP_VERSION, version: SERVER_VERSION, mode, maker: 'ciny',
+      product: '포켓 컴퍼니 (Pocket Company)', app: APP_VERSION, version: SERVER_VERSION, mode, maker: 'ciny',
       os: `${os.type()} ${os.release()} (${process.platform}/${process.arch})`, node: process.version,
       claude: mock ? '(MOCK 모드)' : claudeVersion || '확인 실패',
     };

@@ -270,3 +270,18 @@ input.num.wide { width: 110px; }
 .f-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .viewer pre { max-height: 60vh; overflow: auto; font-size: 12px; white-space: pre-wrap; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
 .v-h { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; font-size: 13px; }
+
+/* 업무 다시보기 */
+.replay-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; padding: 8px 12px; border-radius: 10px; background: rgba(27, 30, 37, 0.94); border: 1px solid var(--blue); font-size: 12px; }
+.replay-bar .r-title { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.replay-bar .r-cap { color: var(--fg); min-width: 180px; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.replay-bar .r-prog { width: 120px; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.replay-bar .r-prog i { display: block; height: 100%; background: var(--blue); }
+.replay-bar .ghost-btn { padding: 3px 8px; font-size: 12px; }
+
+/* 음성 입력 */
+#micBtn.on { color: #fff; background: var(--red); border-radius: 8px; animation: mic 1.2s ease-in-out infinite; }
+@keyframes mic { 50% { opacity: 0.6; } }
+
+/* 디자인 시안 미리보기 (격리된 화면) */
+.viewer iframe.preview { width: 100%; height: 60vh; border: 1px solid var(--line); border-radius: 6px; background: #fff; }

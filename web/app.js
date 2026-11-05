@@ -2,7 +2,7 @@
 // 화면 전체: 상태·실시간 이벤트, 헤더(프로젝트·업무·승인·사용량), 대시보드, 사내 메신저, 채팅 입력, 승인 카드,
 // 업무 목록, 직원 상세 패널, 설정 창(6페이지).
 
-const CLIENT_VERSION = 5; // server/index.js의 SERVER_VERSION과 맞출 것
+const CLIENT_VERSION = 6; // server/index.js의 SERVER_VERSION과 맞출 것
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const store = {
@@ -129,9 +129,12 @@ async function loadState({ quiet = false } = {}) {
   S.messages = st.messages;
   if (office) {
     office.setUi(st.ui, st.funLLM);
-    office.setStaff(st.staff);
-    office.setTasks(S.tasks);
+    if (!replay) {
+      office.setStaff(st.staff);
+      office.setTasks(S.tasks);
+    }
   }
+  setupVoice();
   renderHeader();
   renderBanners();
   renderScope();
@@ -313,7 +316,10 @@ function openProjectForm(p) {
 // 결과물 보관함: 프로젝트 산출물 폴더(shared/P-xxxx)의 파일을 업무별로 묶어 보고, 글자 파일은 바로 열어 본다
 const TEXT_EXT = /\.(md|txt|json|patch|diff|js|ts|css|html|csv|log|ya?ml|sh|py)$/i;
 const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : n >= 1024 ? `${Math.round(n / 1024)}KB` : `${n}B`);
-async function openFiles(pid, focus) {
+// 직원이 만든 HTML·SVG는 격리된 화면에서 미리 본다: iframe sandbox(스크립트·같은 출처 없음) + 서버의 CSP sandbox
+const PREVIEW_EXT = /\.(html?|svg)$/i;
+
+async function openFiles(pid, focus, openRel) {
   let r;
   try { r = await api('GET', `/api/projects/${pid}/files`); } catch (e) { return toast(e.message, 'err'); }
   const groups = [];
@@ -328,23 +334,37 @@ async function openFiles(pid, focus) {
     ${groups.length ? `<div class="of-list">${groups.map((g) => `<div class="f-group ${g.key === focus ? 'focus' : ''}" data-g="${esc(g.key)}"><div class="f-h">${esc(label(g.key))}</div>
       ${g.files.map((f) => `<div class="f-row" data-rel="${esc(f.rel)}"><span class="f-name">${esc(f.name)}</span><span class="dim">${fmtSize(f.size)}</span><span class="dim">${new Date(f.mtime).getMonth() + 1}/${new Date(f.mtime).getDate()} ${hhmm(f.mtime)}</span></div>`).join('')}</div>`).join('')}</div>`
       : '<div class="empty">아직 결과물이 없어요</div>'}
-    <div class="viewer hidden"><div class="v-h"><button class="ghost-btn" id="fBack">← 목록</button> <span id="fName"></span> <a id="fRaw" target="_blank">새 창</a></div><pre id="fText"></pre></div>
+    <div class="viewer hidden"><div class="v-h"><button class="ghost-btn" id="fBack">← 목록</button> <span id="fName"></span> <button class="ghost-btn hidden" id="fMode"></button> <a id="fRaw" target="_blank">새 창</a></div><pre id="fText"></pre><iframe id="fPrev" class="preview hidden" sandbox="" referrerpolicy="no-referrer" title="시안 미리보기"></iframe></div>
     <div class="foot"><button class="ghost-btn" data-close>닫기</button></div>`);
   const list = box.querySelector('.of-list');
   const viewer = box.querySelector('.viewer');
   box.querySelector('#fBack').onclick = () => { viewer.classList.add('hidden'); if (list) list.classList.remove('hidden'); };
-  box.querySelectorAll('.f-row').forEach((row) => (row.onclick = async () => {
-    const rel = row.dataset.rel;
+  const pre = box.querySelector('#fText');
+  const frame = box.querySelector('#fPrev');
+  const modeBtn = box.querySelector('#fMode');
+  const setMode = (preview) => {
+    pre.classList.toggle('hidden', preview);
+    frame.classList.toggle('hidden', !preview);
+    modeBtn.textContent = preview ? '코드 보기' : '미리보기';
+    modeBtn.dataset.preview = preview ? '1' : '';
+  };
+  modeBtn.onclick = () => setMode(!modeBtn.dataset.preview);
+  const show = async (rel) => {
     const url = `/api/file?path=${encodeURIComponent(rel)}`;
-    if (!TEXT_EXT.test(rel)) return window.open(url, '_blank');
-    const res = await fetch(url);
-    const text = await res.text();
+    const canPreview = PREVIEW_EXT.test(rel);
+    if (!TEXT_EXT.test(rel) && !canPreview) return window.open(url, '_blank');
+    const text = await (await fetch(url)).text();
     box.querySelector('#fName').textContent = rel;
     box.querySelector('#fRaw').href = url;
-    box.querySelector('#fText').textContent = text.length > 200000 ? `${text.slice(0, 200000)}\n… (이하 생략, 새 창에서 전체 보기)` : text;
-    list.classList.add('hidden');
+    pre.textContent = text.length > 200000 ? `${text.slice(0, 200000)}\n… (이하 생략, 새 창에서 전체 보기)` : text;
+    modeBtn.classList.toggle('hidden', !canPreview);
+    frame.src = canPreview ? url : 'about:blank';
+    setMode(canPreview);
+    if (list) list.classList.add('hidden');
     viewer.classList.remove('hidden');
-  }));
+  };
+  box.querySelectorAll('.f-row').forEach((row) => (row.onclick = () => show(row.dataset.rel)));
+  if (openRel) return show(openRel);
   const f = focus && box.querySelector(`.f-group[data-g="${CSS.escape(focus)}"]`);
   if (f) f.scrollIntoView({ block: 'start' });
 }
@@ -698,6 +718,7 @@ const SETTINGS_RENDER = {
       <div class="row"><label>기본 확대</label><select id="uZoom">${[0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3].map((z) => `<option value="${z}" ${Number(u.defaultZoom || 1) === z ? 'selected' : ''}>${z}배</option>`).join('')}</select><span class="dim">'맞춤' 버튼을 누르면 이 배율로</span></div>
       <div class="row"><label>알림 소리</label><label class="check"><input type="checkbox" id="uSound" ${u.notifySound !== false ? 'checked' : ''}> 승인 요청·판단 필요·완료 때 짧은 소리</label><button class="ghost-btn" id="uTest">들어보기</button></div>
       <div class="row"><label>브라우저 알림</label><label class="check"><input type="checkbox" id="uDesk" ${u.notifyDesktop !== false ? 'checked' : ''}> 다른 창을 보고 있을 때 알림</label><span class="dim" id="uPerm"></span></div>
+      <div class="row"><label>음성 입력</label><label class="check"><input type="checkbox" id="uVoice" ${u.voiceInput !== false ? 'checked' : ''}> 입력창에 🎤 버튼</label><span class="dim">${Speech ? '브라우저가 소리를 자기 서버로 보내 글자로 바꿈' : '이 브라우저는 음성 인식을 지원하지 않음'}</span></div>
       <div class="row"><label>자유 시간까지</label><input type="number" id="uIdle" min="5" max="600" value="${u.idleDelaySec || 25}" class="num"> 초 <span class="dim">일이 끝나고 돌아다니기 시작할 때까지</span></div>
       <div class="foot"><button class="primary" id="uSave">저장</button></div>`;
     const perm = body.querySelector('#uPerm');
@@ -713,6 +734,7 @@ const SETTINGS_RENDER = {
           messengerCollapsed: body.querySelector('#uCol').checked, bubbleSpeed: body.querySelector('#uSpeed').value,
           defaultZoom: Number(body.querySelector('#uZoom').value), idleDelaySec: Number(body.querySelector('#uIdle').value),
           notifySound: body.querySelector('#uSound').checked, notifyDesktop: body.querySelector('#uDesk').checked,
+          voiceInput: body.querySelector('#uVoice').checked,
         } });
         if (body.querySelector('#uDesk').checked && 'Notification' in window && Notification.permission === 'default') await Notification.requestPermission();
       } catch (e) {
@@ -726,6 +748,7 @@ const SETTINGS_RENDER = {
     body.innerHTML = `<div class="info"><img src="logo.svg" width="72" height="72" alt="">
       <h3>${esc(S.state.companyName)}</h3><div class="ver">v${esc(i.app)}</div>
       <div class="d-sum">
+        <span class="k">프로그램</span><span>${esc(i.product)}</span>
         <span class="k">실행 모드</span><span>${i.mode === 'mock' ? 'MOCK' : '실제 Claude'}</span>
         <span class="k">OS</span><span>${esc(i.os)}</span>
         <span class="k">Node</span><span>${esc(i.node)}</span>
@@ -801,9 +824,13 @@ async function openTask(id) {
       ${['interrupted', 'needs_decision'].includes(t.status) ? '<button class="ghost-btn" id="tResume">그대로 이어서 진행</button>' : ''}
       ${t.status === 'limit_wait' ? '<button class="ghost-btn" id="tResume" title="계정을 바꿨거나 한도가 먼저 풀렸을 때">지금 다시 시도</button>' : ''}
       ${t.status === 'waiting_approval' ? '<input id="tComment" placeholder="코멘트 · 반려 사유 (선택)" maxlength="500" style="flex:1"><button class="danger" id="tReject">반려</button><button class="approve" id="tApprove">승인</button>' : ''}
+      ${t.startedAt ? '<button class="ghost-btn" id="tReplay" title="토큰을 쓰지 않고 이 업무의 진행을 사무실에서 다시 봅니다">다시보기</button>' : ''}
+      ${t.design ? '<button class="ghost-btn" id="tDesign" title="디자인 담당이 그린 화면 시안 (격리된 화면에서 열림)">시안 미리보기</button>' : ''}
       <button class="ghost-btn" id="tFiles">결과물</button><button class="ghost-btn" id="tBack">목록</button><button class="ghost-btn" data-close>닫기</button></div>`);
   box.querySelector('#tBack').onclick = openTaskList;
   box.querySelector('#tFiles').onclick = () => openFiles(t.projectId, t.id);
+  if (t.startedAt) box.querySelector('#tReplay').onclick = () => startReplay(t.id);
+  if (t.design) box.querySelector('#tDesign').onclick = () => openFiles(t.projectId, t.id, t.design);
   const act = (sel, fn) => box.querySelector(sel) && (box.querySelector(sel).onclick = async () => { try { await fn(); closeModal(); } catch (e) { toast(e.message, 'err'); } });
   act('#tResume', () => api('POST', `/api/tasks/${id}/resume`));
   const twice = (sel, path, msg) => box.querySelector(sel) && confirmTwice(box.querySelector(sel), async () => {
@@ -1106,6 +1133,7 @@ $('#urgentBtn').onclick = () => {
 $('#sendBtn').onclick = () => send();
 
 async function send() {
+  stopVoice();
   const text = input.value.trim();
   if (S.attachments.some((a) => !a.done)) return toast('첨부 파일을 올리는 중이에요', 'warn');
   if (!text && !S.attachments.length) return;
@@ -1465,7 +1493,7 @@ function connect() {
       }
       case 'status':
         if (S.staff[ev.role]) S.staff[ev.role].status = ev.status;
-        office.setStatus(ev.role, ev.status);
+        live()?.setStatus(ev.role, ev.status);
         refreshDetailSoon(ev.role);
         break;
       case 'activity':
@@ -1474,7 +1502,7 @@ function connect() {
         if (s && TOOL_KINDS.has(ev.kind)) s.activity = [...(s.activity || []), ev].slice(-3);
         if (s && ev.kind === 'thinking') s.lastThought = ev.text;
         if (s && ev.kind === 'start') s.activity = [];
-        office.activity(ev.role, ev);
+        live()?.activity(ev.role, ev);
         if (ev.type === 'guard_block') toast(`⛔ ${who(ev.role).label} 차단: ${ev.reason}`, 'warn');
         refreshDetailSoon(ev.role);
         break;
@@ -1488,7 +1516,7 @@ function connect() {
         S.messages.push(ev);
         if (S.messages.length > 400) S.messages.shift();
         appendMessage(ev);
-        office.message(ev);
+        live()?.message(ev);
         if ($('#sidebar').classList.contains('hidden')) {
           S.unread++;
           $('#railCount').textContent = S.unread;
@@ -1503,7 +1531,7 @@ function connect() {
         if (i === -1) S.tasks.push(ev.task);
         else S.tasks[i] = ev.task;
         if (prev !== ev.task.status && (ev.task.status !== 'done' || ev.task.reportSeen === false)) notifyTask(ev.task);
-        office.setTasks(S.tasks);
+        live()?.setTasks(S.tasks);
         renderHeader();
         renderApproval();
         renderReportCard();
@@ -1532,6 +1560,175 @@ function connect() {
     }
   };
 }
+
+// ------------------------------------------------------------------ 업무 다시보기 (토큰 안 씀)
+// 업무 일지(쪽지·업무 상태·직원 활동)를 사무실에 다시 재생한다. 그동안 실시간 이벤트는 사무실에 그리지 않고
+// (메신저·대시보드·헤더는 계속 갱신), 끝내면 지금 상태로 돌아온다.
+const REPLAY_GAP = [150, 2500]; // 이벤트 사이 기다림 (ms, ×1 기준). 실제 간격이 길어도 최대값까지만
+const REPLAY_SPEEDS = [1, 2, 4, 8];
+let replay = null;
+const live = () => (replay ? null : office);
+
+async function startReplay(id) {
+  let r;
+  try { r = await api('GET', `/api/tasks/${id}/replay`); } catch (e) { return toast(e.message, 'err'); }
+  if (!r.events.length) return toast('다시 볼 기록이 없어요');
+  closeModal();
+  stopReplay();
+  replay = { ...r, i: 0, speed: 2, paused: false, timer: null, caption: '' };
+  for (const sid of Object.keys(S.staff)) office.setStatus(sid, 'idle');
+  office.setTasks([]);
+  renderReplayBar();
+  replayStep();
+}
+
+function replayStep() {
+  if (!replay || replay.paused) return;
+  const ev = replay.events[replay.i];
+  if (!ev) {
+    replay.done = true;
+    return renderReplayBar();
+  }
+  playReplayEvent(ev);
+  replay.i++;
+  const next = replay.events[replay.i];
+  const gap = next ? Math.min(REPLAY_GAP[1], Math.max(REPLAY_GAP[0], Date.parse(next.at) - Date.parse(ev.at))) : 600;
+  renderReplayBar();
+  replay.timer = setTimeout(replayStep, gap / replay.speed);
+}
+
+function playReplayEvent(ev) {
+  const name = (id) => who(id).label;
+  const at = new Date(ev.at).toTimeString().slice(0, 8);
+  switch (ev.type) {
+    case 'activity':
+      if (ev.kind === 'start') {
+        office.setStatus(ev.role, 'thinking');
+        replay.caption = `${at} · ${name(ev.role)} 작업 시작`;
+      } else if (TOOL_KINDS.has(ev.kind)) {
+        office.setStatus(ev.role, 'working');
+        replay.caption = `${at} · ${name(ev.role)} ${ACT_KO[ev.kind]} ${String(ev.target || '').split('/').slice(-2).join('/')}`;
+      } else if (ev.kind === 'thinking') office.setStatus(ev.role, 'thinking');
+      office.activity(ev.role, ev);
+      break;
+    case 'guard_block':
+      office.activity(ev.role, ev);
+      replay.caption = `${at} · ⛔ ${name(ev.role)} 차단: ${ev.reason || ''}`;
+      break;
+    case 'run_done':
+      office.setStatus(ev.role, ev.error && !ev.stopped && !ev.retrying && !ev.limited ? 'error' : 'idle');
+      break;
+    case 'message':
+      office.message(ev);
+      replay.caption = `${at} · ${name(ev.from)} → ${name(ev.to)} ${ev.kind}`;
+      break;
+    case 'task_status':
+      office.setTasks([{ status: ev.status, current: ev.stage }]);
+      replay.caption = `${at} · ${TASK_KO[ev.status] || ev.status}${ev.stage ? ` · ${STAGE_KO[ev.stage.kind] || '작업'} ${name(ev.stage.role)}` : ''}`;
+      break;
+  }
+}
+
+function renderReplayBar() {
+  let bar = $('#replayBar');
+  if (!replay) return bar && (bar.remove(), office.resize());
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'replayBar';
+    bar.className = 'replay-bar';
+    $('#dock').prepend(bar); // 채팅창 위 (사무실을 가리지 않게)
+    bar.onclick = (e) => {
+      const b = e.target.closest('[data-r]');
+      if (!b || !replay) return;
+      const a = b.dataset.r;
+      if (a === 'close') return stopReplay();
+      if (a === 'speed') replay.speed = REPLAY_SPEEDS[(REPLAY_SPEEDS.indexOf(replay.speed) + 1) % REPLAY_SPEEDS.length];
+      if (a === 'pause') {
+        replay.paused = !replay.paused;
+        clearTimeout(replay.timer);
+        if (!replay.paused) replayStep();
+      }
+      if (a === 'again') return startReplay(replay.task.id);
+      renderReplayBar();
+    };
+  }
+  const n = replay.events.length;
+  if (!bar.innerHTML) setTimeout(() => office.resize(), 0);
+  bar.innerHTML = `<b>▶ 다시보기</b> <span class="task-id">${esc(replay.task.id)}</span> <span class="r-title">${esc(replay.task.title)}</span>
+    <span class="r-cap">${esc(replay.done ? '끝까지 봤어요' : replay.caption || '시작')}</span>
+    <div class="r-prog" title="${replay.i}/${n}"><i style="width:${Math.round((replay.i / n) * 100)}%"></i></div>
+    ${replay.done ? '<button class="ghost-btn" data-r="again">처음부터</button>' : `<button class="ghost-btn" data-r="pause">${replay.paused ? '계속' : '일시정지'}</button>`}
+    <button class="ghost-btn" data-r="speed" title="빠르기">×${replay.speed}</button>
+    <button class="ghost-btn" data-r="close">끝내기</button>
+    ${replay.precise ? '' : '<span class="dim" title="이 기능 전 기록이라 같은 시간의 다른 작업이 섞일 수 있음">예전 기록</span>'}`;
+}
+
+function stopReplay() {
+  if (!replay) return;
+  clearTimeout(replay.timer);
+  replay = null;
+  renderReplayBar();
+  if (S.state) office.setStaff(S.state.staff.map((s) => ({ ...s, status: (S.staff[s.id] || s).status })));
+  office.setTasks(S.tasks);
+}
+
+// ------------------------------------------------------------------ 음성 입력 (브라우저 Web Speech API, 한국어)
+const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+const VOICE_ERR = {
+  'not-allowed': '마이크 사용이 허용되지 않음 (주소창 왼쪽 사이트 설정에서 허용)', 'service-not-allowed': '이 브라우저에서 음성 인식을 쓸 수 없음',
+  'no-speech': '말소리가 들리지 않았어요', 'audio-capture': '마이크를 찾지 못함', network: '음성 인식 서버에 연결하지 못함',
+};
+let rec = null;
+
+function setupVoice() {
+  $('#micBtn').classList.toggle('hidden', !Speech || (S.state.ui || {}).voiceInput === false);
+}
+
+function stopVoice() {
+  if (!rec) return;
+  const r = rec;
+  rec = null;
+  r.abort();
+}
+
+function startVoice() {
+  const btn = $('#micBtn');
+  const base = input.value ? input.value.replace(/\s*$/, ' ') : '';
+  const r = (rec = new Speech());
+  r.lang = 'ko-KR';
+  r.interimResults = true;
+  r.continuous = true;
+  r.onresult = (e) => {
+    if (rec !== r) return;
+    let text = '';
+    for (const x of e.results) text += x[0].transcript;
+    input.value = base + text.trim();
+    autosize();
+  };
+  r.onerror = (e) => e.error !== 'aborted' && toast(VOICE_ERR[e.error] || `음성 인식 오류: ${e.error}`, 'err');
+  r.onend = () => {
+    if (rec === r) rec = null;
+    btn.classList.remove('on');
+    input.focus();
+  };
+  r.start();
+  btn.classList.add('on');
+}
+
+$('#micBtn').onclick = () => {
+  if (rec) return rec.stop();
+  if (store.get('voiceOk', false)) return startVoice();
+  // 처음 한 번: 소리가 브라우저 회사 서버로 간다는 것을 알림
+  const box = modal(`<h3>음성 입력</h3>
+    <p>말한 내용을 브라우저가 <b>자기 회사 서버</b>(Chrome은 Google, Safari는 Apple)로 보내 글자로 바꿉니다. 이 앱의 서버나 Claude로는 글자만 갑니다.</p>
+    <p class="dim">한국어 인식 품질은 브라우저마다 달라요. 보내기 전에 입력창에서 고칠 수 있어요. 설정 > UI 설정에서 버튼을 숨길 수 있어요.</p>
+    <div class="foot"><button class="ghost-btn" data-close>취소</button><button class="primary" id="vOk">계속</button></div>`);
+  box.querySelector('#vOk').onclick = () => {
+    store.set('voiceOk', true);
+    closeModal();
+    startVoice();
+  };
+};
 
 // ------------------------------------------------------------------ 시작
 (async () => {

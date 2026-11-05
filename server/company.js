@@ -34,6 +34,9 @@ const OPEN = new Set(['queued', 'running', 'paused', 'waiting_approval', 'needs_
 const MAX_ATTACH = 10;
 const FILE_LIST_MAX = 500; // 결과물 보관함에 보여줄 파일 수
 const OUTPUT_KEEP = 4000;
+const DESIGN_FILE = 'design.html'; // 디자인 시안 미리보기 파일 (업무 폴더 안)
+const REPLAY_MAX = 4000; // 다시보기로 돌려줄 이벤트 수
+const REPLAY_TYPES = new Set(['activity', 'guard_block', 'run_done']);
 const PREV_KEEP = 1500;
 // 프로젝트 메모: 대표가 적는 소개 + 총괄이 업무를 마칠 때 덧붙이는 "알아둘 것". 모든 지시문에 들어가므로 길이를 제한한다
 const INTRO_MAX = 1000;
@@ -149,6 +152,12 @@ class Company extends EventEmitter {
   }
 
   _emitTask(t) {
+    // 다시보기용: 업무 상태가 바뀔 때만 업무 일지에 남긴다
+    const key = `${t.status}:${t.current ? t.current.kind : ''}`;
+    if ((this._taskMark ||= new Map()).get(t.id) !== key) {
+      this._taskMark.set(t.id, key);
+      this.store.appendEvent({ type: 'task_status', taskId: t.id, status: t.status, stage: t.current ? { kind: t.current.kind, role: t.current.role } : null });
+    }
     this.store.save();
     this._emit('task', { task: this.taskSummary(t) });
   }
@@ -1081,6 +1090,7 @@ class Company extends EventEmitter {
     const res = await this.agents.ask(role, prompt, {
       wait: true,
       sessionKey: t.id,
+      taskId: t.id,
       refPath: proj.refPath || undefined,
       extraDirs: t.attachments.length ? [path.join(this.paths.shared, 'uploads')] : undefined,
       mockReply: () => this._mockReply(t, st),
@@ -1130,6 +1140,7 @@ class Company extends EventEmitter {
       wait: true,
       quick: true,
       sessionKey: t.id,
+      taskId: t.id,
       tools: [],
       mockReply: () => (st.kind === 'review' ? '판정: 반려' : '판정: 통과'),
     });
@@ -1252,6 +1263,7 @@ class Company extends EventEmitter {
             '할 일: 화면·문서 시안을 업무 폴더에 1페이지 이내 Markdown 파일로 남겨. 소스는 고치지 마.',
             '시안 구성: 결론(한 줄) / 대상(바뀌는 화면·파일) / 텍스트 와이어프레임 / 문구 표(위치 | 문구) / 상태별 동작(해당할 때만) / 확인 필요(있을 때만).',
             '파일 이름·명령·기존 문구는 실제로 읽어서 확인한 것만 써. 없는 것을 지어내지 말고 모르면 "확인 필요"로 적어.',
+            `화면 모양이 바뀌는 시안이면 같은 폴더에 ${DESIGN_FILE} 한 파일로 화면을 그려(대표가 미리보기로 봄). CSS는 <style> 안에만. 스크립트·외부 링크·외부 이미지·웹 글꼴은 쓰지 마(미리보기에서 막힘). 색·크기는 참고 경로에서 확인한 값을 쓰고, 모르면 단순한 회색 상자로.`,
             '답은 결론부터 짧게, 만든 파일 경로 포함.',
           );
         } else {
@@ -1367,7 +1379,37 @@ class Company extends EventEmitter {
       } catch {}
     }
     const patch = t.changes && t.changes.count ? changes.readPatch(this._patchFile(t)) : '';
-    return { ...this.taskSummary(t), instruction: t.instruction, instructions: t.instructions, attachments: t.attachments, plan: t.plan, outputs: t.outputs, approvals: t.approvals || [], report, patch };
+    const designFile = path.join(this.taskDir(t), DESIGN_FILE);
+    const design = fs.existsSync(designFile) ? path.relative(this.paths.shared, designFile).split(path.sep).join('/') : null;
+    return { ...this.taskSummary(t), instruction: t.instruction, instructions: t.instructions, attachments: t.attachments, plan: t.plan, outputs: t.outputs, approvals: t.approvals || [], report, patch, design };
+  }
+
+  // 업무 다시보기: 업무 일지(events.jsonl)에서 이 업무의 쪽지·상태·직원 활동을 시간순으로. 토큰을 쓰지 않는다.
+  // 예전 기록(업무 ID가 없는 활동)은 업무가 진행된 시간 안의 것을 쓴다.
+  replay(id) {
+    const t = this.task(id);
+    if (!t) throw httpError(404, `없는 업무: ${id}`);
+    const from = Date.parse(t.startedAt || t.createdAt) - 2000;
+    const to = (t.finishedAt ? Date.parse(t.finishedAt) : Date.now()) + 3000;
+    const all = this.store.recentEvents((e) => e.taskId === id
+      || (REPLAY_TYPES.has(e.type) && !e.taskId && !e.chat && Date.parse(e.at) >= from && Date.parse(e.at) <= to), Infinity);
+    // 업무 ID가 남은 기록이 있으면 그것만 쓴다 (같은 시간의 빠른 작업·사적 대화 제외)
+    const tagged = all.some((e) => REPLAY_TYPES.has(e.type) && e.taskId === id);
+    const keep = all.filter((e) => e.taskId === id ? ['message', 'task_status', ...REPLAY_TYPES].includes(e.type) : !tagged);
+    const slim = keep.map((e) => {
+      const o = { at: e.at, type: e.type, role: e.role };
+      if (e.type === 'message') Object.assign(o, { from: e.from, to: e.to, kind: e.kind, text: short(e.text, 300) });
+      else if (e.type === 'task_status') Object.assign(o, { status: e.status, stage: e.stage });
+      else if (e.type === 'run_done') Object.assign(o, { ok: e.ok, error: e.error ? short(e.error, 120) : null, stopped: e.stopped, retrying: e.retrying, limited: e.limited });
+      else Object.assign(o, { kind: e.kind, text: e.text ? short(e.text, 200) : undefined, target: e.target, reason: e.reason });
+      return o;
+    });
+    return {
+      task: { id: t.id, title: t.title, status: t.status, startedAt: t.startedAt, finishedAt: t.finishedAt || null },
+      events: slim.slice(-REPLAY_MAX),
+      truncated: slim.length > REPLAY_MAX,
+      precise: tagged,
+    };
   }
 
   // 메신저: 날짜(events.jsonl) 또는 최근 쪽지, 범위(all | chat | 프로젝트ID), 태그(종류) 필터
