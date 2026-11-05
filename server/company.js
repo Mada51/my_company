@@ -11,6 +11,7 @@
 //  4) 공석·휴가인 자리의 단계는 대체 방법으로 건너뛰고 보고서에 적는다(ABSENT_GUIDE). 개발이 없으면 대표 판단 요청.
 //  5) 사용 한도에 걸리면 업무를 '한도 대기'로 두고, 풀리는 시각(+여유 1분)에 그 단계부터 자동으로 이어 한다.
 //     기다리는 동안 새 단계는 시작하지 않는다(state.limit).
+//  6) 하루 사용 상한(설정 dailyLimit)을 넘었으면 새 단계를 시작하지 않고 대표 판단을 요청한다.
 //  업무는 한 번에 하나씩. 승인·판단·휴가 대기 중인 업무는 다음 업무를 막지 않는다.
 
 const fs = require('fs');
@@ -31,6 +32,7 @@ const ABSENT_GUIDE = {
 
 const OPEN = new Set(['queued', 'running', 'paused', 'waiting_approval', 'needs_decision', 'interrupted', 'vacation_wait', 'limit_wait']);
 const MAX_ATTACH = 10;
+const FILE_LIST_MAX = 500; // 결과물 보관함에 보여줄 파일 수
 const OUTPUT_KEEP = 4000;
 const PREV_KEEP = 1500;
 // 프로젝트 메모: 대표가 적는 소개 + 총괄이 업무를 마칠 때 덧붙이는 "알아둘 것". 모든 지시문에 들어가므로 길이를 제한한다
@@ -214,6 +216,38 @@ class Company extends EventEmitter {
     this.store.save();
     this._emit('projects', { projects: this.state.projects, activeProjectId: this.state.activeProjectId });
     return { cancelled };
+  }
+
+  // 결과물 보관함: shared/P-xxxx 아래 파일 목록 (최근 수정순). group = 업무 ID 또는 quick, 프로젝트 폴더 바로 아래면 ''
+  projectFiles(id) {
+    const p = this.project(id);
+    if (!p) throw httpError(404, `없는 프로젝트: ${id}`);
+    const files = [];
+    const walk = (dir, depth) => {
+      let ents;
+      try {
+        ents = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of ents) {
+        if (e.name.startsWith('.')) continue;
+        const abs = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          if (depth < 4) walk(abs, depth + 1);
+        } else if (e.isFile()) {
+          const st = fs.statSync(abs);
+          const rel = path.relative(this.paths.shared, abs).split(path.sep).join('/');
+          const parts = rel.split('/');
+          files.push({ rel, name: e.name, group: parts.length > 2 ? parts[1] : '', size: st.size, mtime: st.mtime.toISOString() });
+        }
+      }
+    };
+    walk(this.projectDir(id), 0);
+    files.sort((a, b) => b.mtime.localeCompare(a.mtime));
+    const titles = {};
+    for (const t of this.state.tasks) if (t.projectId === id) titles[t.id] = t.title;
+    return { project: { id: p.id, name: p.name }, total: files.length, files: files.slice(0, FILE_LIST_MAX), titles };
   }
 
   // 삭제 확인 창에 보여줄 진행 중 업무 건수
@@ -464,6 +498,8 @@ class Company extends EventEmitter {
     const proj = this.project(projectId);
     const meta = { projectId: proj.id };
     this.msg('ceo', id, '빠른 작업', text, { ...meta, attachments: this._attachMeta(atts) });
+    const over = this.overBudget();
+    if (over) return this.msg(id, 'ceo', '빠른 작업', `(서버) ${over}. 실행하지 않음. 설정 > 모델 설정에서 상한을 올릴 수 있음`, meta);
     const dir = path.join(this.projectDir(proj.id), 'quick');
     fs.mkdirSync(dir, { recursive: true });
     const prompt = [
@@ -851,6 +887,8 @@ class Company extends EventEmitter {
         continue;
       }
 
+      const over = this.overBudget();
+      if (over) return this._needsDecision(t, `${over}. 설정 > 모델 설정에서 상한을 올리거나, 내일 '그대로 이어서 진행'을 누를 것`);
       const devWork = st.kind === 'work' && st.role === 'developer';
       if (devWork) this._beginChanges(t);
       const out = await this._runStage(t, st);
@@ -894,6 +932,17 @@ class Company extends EventEmitter {
     // 완료
     const last = [...t.outputs].reverse().find((o) => o.kind === 'report');
     this._finish(t, last ? last.text : '(보고 내용 없음)');
+  }
+
+  // ------------------------------------------------------------ 하루 사용 상한
+
+  // 넘었으면 이유 문장, 아니면 null (0이면 끔)
+  overBudget() {
+    const lim = this.config.dailyLimit || {};
+    const u = this.state.usage[today()] || { tokens: 0, costUsd: 0 };
+    if (lim.tokens > 0 && u.tokens >= lim.tokens) return `오늘 사용 토큰(${u.tokens.toLocaleString('en-US')})이 하루 상한(${lim.tokens.toLocaleString('en-US')})에 닿음`;
+    if (lim.costUsd > 0 && u.costUsd >= lim.costUsd) return `오늘 사용 금액($${u.costUsd.toFixed(2)})이 하루 상한($${lim.costUsd.toFixed(2)})에 닿음`;
+    return null;
   }
 
   // ------------------------------------------------------------ 사용 한도 대기

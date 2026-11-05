@@ -194,7 +194,7 @@ function createServer({ root = ROOT, mock = false, runner } = {}) {
   route('GET', /^\/api\/version$/, () => ({ version: SERVER_VERSION, app: APP_VERSION }));
   route('GET', /^\/api\/state$/, () => ({
     mode, app: APP_VERSION, version: SERVER_VERSION, companyName: config.companyName, ceoName: config.ceoName,
-    funLLM: config.funLLM !== false, ui: config.ui || {}, account: (publicList(config).find((a) => a.active) || {}).name || null,
+    funLLM: config.funLLM !== false, ui: config.ui || {}, dailyLimit: config.dailyLimit || {}, maxContextK: config.maxContextK || 150, account: (publicList(config).find((a) => a.active) || {}).name || null,
     staff: agents.snapshot(), formerStaff: company.formerStaff(), usageToday: store.state.usage[today()] || null,
     messages: store.state.messages.slice(-200), ...company.snapshot(),
   }));
@@ -202,7 +202,7 @@ function createServer({ root = ROOT, mock = false, runner } = {}) {
   // 사무실 놀이: AI 대사, 복사기 최근 파일, 직원별 활동 기록
   route('POST', /^\/api\/fun$/, async (req) => {
     const body = await readBody(req);
-    if (config.funLLM === false) return { lines: null, off: true };
+    if (config.funLLM === false || company.overBudget()) return { lines: null, off: true };
     const role = (id) => ({ id, ...config.roles[id] });
     if (body.kind === 'book' && ROLE_IDS.includes(body.role)) {
       const res = await agents.oneShot(fun.bookPrompt(role(body.role)), { mockReply: () => '(MOCK) 이번 주엔 「아몬드」 어때요?' });
@@ -246,6 +246,7 @@ function createServer({ root = ROOT, mock = false, runner } = {}) {
   route('POST', /^\/api\/projects$/, async (req) => company.createProject(await readBody(req)));
   route('PUT', /^\/api\/projects\/(P-\d+)$/, async (req, url, res, [id]) => company.updateProject(id, await readBody(req)));
   route('DELETE', /^\/api\/projects\/(P-\d+)$/, (req, url, res, [id]) => company.deleteProject(id));
+  route('GET', /^\/api\/projects\/(P-\d+)\/files$/, (req, url, res, [id]) => company.projectFiles(id));
   route('GET', /^\/api\/projects\/(P-\d+)\/open-tasks$/, (req, url, res, [id]) => ({ count: company.openTaskCount(id) }));
   route('POST', /^\/api\/projects\/(P-\d+)\/select$/, (req, url, res, [id]) => company.selectProject(id));
 

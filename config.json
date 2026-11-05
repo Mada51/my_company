@@ -30,6 +30,7 @@
   "testRetries": 3,
   "sessionPerTask": true,
   "maxContextK": 150,
+  "dailyLimit": { "tokens": 0, "costUsd": 0 },
   "funLLM": true,
   "ui": { "idleDelaySec": 25, "bubbleSpeed": "normal", "defaultZoom": 1, "messengerCollapsed": false,
     "notifySound": true,

@@ -251,3 +251,22 @@ button[disabled] { opacity: .45; cursor: not-allowed; }
 .ch-line { margin-top: 4px; font-size: 12px; }
 details.patch pre { max-height: 320px; overflow: auto; font-size: 12px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
 #usage.warn { color: var(--orange); }
+
+/* 대화 길이 게이지 (대시보드 직원 카드) */
+.s-ctx { position: relative; margin: 4px 0 2px; height: 14px; border-radius: 4px; background: var(--panel2); overflow: hidden; font-size: 10px; line-height: 14px; }
+.s-ctx i { position: absolute; left: 0; top: 0; bottom: 0; background: color-mix(in srgb, var(--green) 35%, transparent); }
+.s-ctx.high i { background: color-mix(in srgb, var(--orange) 45%, transparent); }
+.s-ctx.full i { background: color-mix(in srgb, var(--red) 45%, transparent); }
+.s-ctx span { position: relative; z-index: 1; padding-left: 6px; color: var(--dim); }
+input.num.wide { width: 110px; }
+
+/* 결과물 보관함 */
+.of-list { max-height: 60vh; overflow: auto; }
+.f-group { margin: 6px 0 10px; }
+.f-group.focus .f-h { color: var(--green); }
+.f-h { font-weight: 600; font-size: 13px; margin-bottom: 4px; }
+.f-row { display: grid; grid-template-columns: 1fr 64px 110px; gap: 8px; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 13px; }
+.f-row:hover { background: var(--panel2); }
+.f-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer pre { max-height: 60vh; overflow: auto; font-size: 12px; white-space: pre-wrap; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+.v-h { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; font-size: 13px; }

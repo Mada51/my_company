@@ -170,6 +170,11 @@ function renderHeader() {
   $('#approvalBadge').textContent = `승인 대기 ${waiting.length}`;
   const u = st.usageToday;
   $('#usage').textContent = u ? `오늘 ${fmtTokens(u.tokens)} 토큰 · $${u.costUsd.toFixed(2)} · ${u.runs}회` : '오늘 사용 없음';
+  // 하루 사용 상한: 80%부터 표시
+  const dl = st.dailyLimit || {};
+  const ratio = Math.max(dl.tokens ? (u ? u.tokens : 0) / dl.tokens : 0, dl.costUsd ? (u ? u.costUsd : 0) / dl.costUsd : 0);
+  const capText = ratio >= 1 ? ' · 하루 상한 도달' : ratio >= 0.8 ? ` · 하루 상한 ${Math.round(ratio * 100)}%` : '';
+  $('#usage').textContent += capText;
   // 사용 한도: Claude Code가 경고·초과일 때만 사용률을 알려준다 (정상일 때는 남은 양을 알 수 없음)
   const rl = st.rateLimit;
   const RL_KO = { five_hour: '5시간', seven_day: '주간', seven_day_opus: '주간(Opus)', seven_day_sonnet: '주간(Sonnet)', overage: '추가 사용' };
@@ -177,7 +182,7 @@ function renderHeader() {
   const rlReset = rl && rl.resetsAt ? ` · ${new Date(rl.resetsAt * (rl.resetsAt < 1e12 ? 1000 : 1)).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 초기화` : '';
   const rlText = !rl ? '' : rl.status === 'rejected' ? ` · ${rlName} 초과` : rl.status === 'allowed_warning' ? ` · ${rlName}${rl.utilization ? ` ${Math.round(rl.utilization * 100)}%` : ' 경고'}` : '';
   $('#usage').textContent += rlText;
-  $('#usage').classList.toggle('warn', !!rlText);
+  $('#usage').classList.toggle('warn', !!(rlText || capText));
   $('#usage').title = `오늘 사용량 · AI 계정: ${st.account || '-'}${rl ? `\n${rlName}: ${rl.status === 'allowed' ? '정상' : rl.status === 'allowed_warning' ? '경고' : '초과'}${rlReset}` : ''}`
     + '\n(남은 양은 경고·초과일 때만 Claude Code가 알려줌)';
 }
@@ -206,6 +211,7 @@ function renderProjMenu() {
       <div class="proj-item ${p.id === S.activeProjectId ? 'on' : ''}">
         <button class="proj-pick" data-pick="${p.id}"><span class="task-id">${p.id}</span> ${esc(p.name)} ${open(p.id) ? `<span class="badge">진행 ${open(p.id)}</span>` : ''}
           <small>${p.refPath ? esc(p.refPath) : '참고 경로 없음'}</small></button>
+        <button class="proj-act" data-files="${p.id}">결과물</button>
         <button class="proj-act" data-edit="${p.id}">수정</button>
         <button class="proj-act danger" data-del="${p.id}">삭제</button>
       </div>`).join('') : '<div class="empty">프로젝트가 없어요. 지시를 보내면 기본 프로젝트가 생겨요.</div>')
@@ -228,7 +234,8 @@ $('#projMenu').onclick = async (e) => {
     if (t.dataset.pick) {
       await api('POST', `/api/projects/${t.dataset.pick}/select`);
       toast(`${project(t.dataset.pick).name}(으)로 전환`);
-    } else if (t.dataset.edit) openProjectForm(project(t.dataset.edit));
+    } else if (t.dataset.files) openFiles(t.dataset.files);
+    else if (t.dataset.edit) openProjectForm(project(t.dataset.edit));
     else if (t.dataset.del) openProjectDelete(project(t.dataset.del));
     else if (t.dataset.add !== undefined) openProjectForm(null);
   } catch (err) {
@@ -301,6 +308,45 @@ function openProjectForm(p) {
       toast(err.message, 'err');
     }
   };
+}
+
+// 결과물 보관함: 프로젝트 산출물 폴더(shared/P-xxxx)의 파일을 업무별로 묶어 보고, 글자 파일은 바로 열어 본다
+const TEXT_EXT = /\.(md|txt|json|patch|diff|js|ts|css|html|csv|log|ya?ml|sh|py)$/i;
+const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : n >= 1024 ? `${Math.round(n / 1024)}KB` : `${n}B`);
+async function openFiles(pid, focus) {
+  let r;
+  try { r = await api('GET', `/api/projects/${pid}/files`); } catch (e) { return toast(e.message, 'err'); }
+  const groups = [];
+  for (const f of r.files) {
+    let g = groups.find((x) => x.key === f.group);
+    if (!g) groups.push((g = { key: f.group, files: [] }));
+    g.files.push(f);
+  }
+  const label = (k) => (!k ? '프로젝트 폴더' : k === 'quick' ? '빠른 작업' : k === 'uploads' ? '첨부' : `${k} ${r.titles[k] || ''}`);
+  const box = modal(`<h3>결과물 <span class="task-id">${esc(r.project.id)}</span> ${esc(r.project.name)}</h3>
+    <p class="dim">shared/${esc(r.project.id)}/ · 파일 ${r.total}개${r.total > r.files.length ? ` (최근 ${r.files.length}개만)` : ''} · 읽기 전용</p>
+    ${groups.length ? `<div class="of-list">${groups.map((g) => `<div class="f-group ${g.key === focus ? 'focus' : ''}" data-g="${esc(g.key)}"><div class="f-h">${esc(label(g.key))}</div>
+      ${g.files.map((f) => `<div class="f-row" data-rel="${esc(f.rel)}"><span class="f-name">${esc(f.name)}</span><span class="dim">${fmtSize(f.size)}</span><span class="dim">${new Date(f.mtime).getMonth() + 1}/${new Date(f.mtime).getDate()} ${hhmm(f.mtime)}</span></div>`).join('')}</div>`).join('')}</div>`
+      : '<div class="empty">아직 결과물이 없어요</div>'}
+    <div class="viewer hidden"><div class="v-h"><button class="ghost-btn" id="fBack">← 목록</button> <span id="fName"></span> <a id="fRaw" target="_blank">새 창</a></div><pre id="fText"></pre></div>
+    <div class="foot"><button class="ghost-btn" data-close>닫기</button></div>`);
+  const list = box.querySelector('.of-list');
+  const viewer = box.querySelector('.viewer');
+  box.querySelector('#fBack').onclick = () => { viewer.classList.add('hidden'); if (list) list.classList.remove('hidden'); };
+  box.querySelectorAll('.f-row').forEach((row) => (row.onclick = async () => {
+    const rel = row.dataset.rel;
+    const url = `/api/file?path=${encodeURIComponent(rel)}`;
+    if (!TEXT_EXT.test(rel)) return window.open(url, '_blank');
+    const res = await fetch(url);
+    const text = await res.text();
+    box.querySelector('#fName').textContent = rel;
+    box.querySelector('#fRaw').href = url;
+    box.querySelector('#fText').textContent = text.length > 200000 ? `${text.slice(0, 200000)}\n… (이하 생략, 새 창에서 전체 보기)` : text;
+    list.classList.add('hidden');
+    viewer.classList.remove('hidden');
+  }));
+  const f = focus && box.querySelector(`.f-group[data-g="${CSS.escape(focus)}"]`);
+  if (f) f.scrollIntoView({ block: 'start' });
 }
 
 async function openProjectDelete(p) {
@@ -546,6 +592,10 @@ const SETTINGS_RENDER = {
       <h4>토큰 절약</h4>
       <div class="row"><label>업무별 대화</label><label class="check"><input type="checkbox" id="mPerTask" ${st.sessionPerTask !== false ? 'checked' : ''}> 업무마다 새 대화로 시작 <span class="dim">(권장. 다른 업무의 긴 대화를 다시 읽지 않음)</span></label></div>
       <div class="row"><label>대화 길이 한도</label><input type="number" id="mCtx" min="20" max="800" step="10" value="${st.maxContextK || 150}" class="num"> k 토큰 <span class="dim">넘으면 새 대화로 이어서 시작</span></div>
+      <h4>하루 사용 상한</h4>
+      <div class="row"><label>토큰</label><input type="number" id="mDayTok" min="0" step="100000" value="${(st.dailyLimit || {}).tokens || 0}" class="num wide"> <span class="dim">0이면 끔</span></div>
+      <div class="row"><label>금액</label>$ <input type="number" id="mDayUsd" min="0" step="0.5" value="${(st.dailyLimit || {}).costUsd || 0}" class="num"> <span class="dim">0이면 끔. Claude Code가 알려주는 API 요금 기준이라 구독 계정은 추정치</span></div>
+      <p class="dim">오늘 사용량이 상한에 닿으면 새 단계·빠른 작업을 시작하지 않고 대표 판단을 요청해요. 사적 대화는 그대로 돼요.</p>
       <div class="foot"><button class="primary" id="mSave">저장</button></div>`;
     body.querySelector('#mSave').onclick = async () => {
       const models = {};
@@ -556,6 +606,7 @@ const SETTINGS_RENDER = {
           maxSteps: { task: Number(body.querySelector('#mTask').value), quick: Number(body.querySelector('#mQuick').value) },
           testRetries: Number(body.querySelector('#mRetry').value),
           sessionPerTask: body.querySelector('#mPerTask').checked, maxContextK: Number(body.querySelector('#mCtx').value),
+          dailyLimit: { tokens: Number(body.querySelector('#mDayTok').value || 0), costUsd: Number(body.querySelector('#mDayUsd').value || 0) },
         });
       } catch (e) {
         toast(e.message, 'err');
@@ -750,8 +801,9 @@ async function openTask(id) {
       ${['interrupted', 'needs_decision'].includes(t.status) ? '<button class="ghost-btn" id="tResume">그대로 이어서 진행</button>' : ''}
       ${t.status === 'limit_wait' ? '<button class="ghost-btn" id="tResume" title="계정을 바꿨거나 한도가 먼저 풀렸을 때">지금 다시 시도</button>' : ''}
       ${t.status === 'waiting_approval' ? '<input id="tComment" placeholder="코멘트 · 반려 사유 (선택)" maxlength="500" style="flex:1"><button class="danger" id="tReject">반려</button><button class="approve" id="tApprove">승인</button>' : ''}
-      <button class="ghost-btn" id="tBack">목록</button><button class="ghost-btn" data-close>닫기</button></div>`);
+      <button class="ghost-btn" id="tFiles">결과물</button><button class="ghost-btn" id="tBack">목록</button><button class="ghost-btn" data-close>닫기</button></div>`);
   box.querySelector('#tBack').onclick = openTaskList;
+  box.querySelector('#tFiles').onclick = () => openFiles(t.projectId, t.id);
   const act = (sel, fn) => box.querySelector(sel) && (box.querySelector(sel).onclick = async () => { try { await fn(); closeModal(); } catch (e) { toast(e.message, 'err'); } });
   act('#tResume', () => api('POST', `/api/tasks/${id}/resume`));
   const twice = (sel, path, msg) => box.querySelector(sel) && confirmTwice(box.querySelector(sel), async () => {
@@ -1277,6 +1329,16 @@ $('#tabs').onclick = (e) => {
 
 const busyStatus = (st) => st === 'working' || st === 'thinking';
 
+// 마지막으로 쓴 업무 대화의 길이 / 대화 길이 한도 (넘으면 다음 실행에서 새 대화로 시작)
+function ctxGauge(s) {
+  if (!s.ctx || !s.ctx.tokens) return '';
+  const lim = (S.state.maxContextK || 150) * 1000;
+  const pct = Math.min(100, Math.round((s.ctx.tokens / lim) * 100));
+  const key = s.ctx.key === 'quick' ? '빠른 작업' : s.ctx.key === 'direct' ? '직접 질문' : s.ctx.key === 'all' ? '전체' : s.ctx.key;
+  return `<div class="s-ctx ${pct >= 100 ? 'full' : pct >= 80 ? 'high' : ''}" title="마지막 대화(${esc(key)})가 읽은 길이. 한도 ${Math.round(lim / 1000)}k를 넘으면 다음 실행에서 새 대화로 시작">
+    <span>대화 ${Math.round(s.ctx.tokens / 1000)}k / ${Math.round(lim / 1000)}k · ${esc(key)}</span><i style="width:${pct}%"></i></div>`;
+}
+
 function renderDashboard() {
   if (!S.state) return;
   const staff = S.state.staff.map((x) => S.staff[x.id] || x);
@@ -1319,6 +1381,7 @@ function renderDashboard() {
         <div class="s-now">${esc(nowDoing(s))}</div>
         ${s.status === 'thinking' && s.lastThought ? `<div class="s-think">💭 ${esc(String(s.lastThought).slice(0, 80))}</div>` : ''}
         ${acts.length ? `<ul class="s-acts">${acts.map((a) => `<li>${elapsed(a.at)} 전 ${ACT_KO[a.kind] || a.kind}: ${esc(a.target || a.reason || '')}</li>`).join('')}</ul>` : ''}
+        ${ctxGauge(s)}
         <div class="s-meta">
           <span>📍 ${esc((dbg[s.id] || {}).zone || (s.employment === 'vacation' ? '자리 비움' : '-'))}</span>
           ${cur ? `<span>${cur.id} · ${elapsed(cur.current.startedAt)}</span>` : s.startedAt ? `<span>${elapsed(s.startedAt)}째</span>` : ''}
@@ -1455,6 +1518,10 @@ function connect() {
         renderScope();
         break;
       case 'limit':
+        scheduleState();
+        break;
+      case 'session_reset':
+        if (ev.reason === 'overflow') toast(`${who(ev.role).label}: 대화가 ${Math.round(ev.ctx / 1000)}k로 길어져 새 대화로 시작 (${ev.key})`);
         scheduleState();
         break;
       case 'settings':

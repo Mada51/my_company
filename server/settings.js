@@ -10,6 +10,7 @@ const { readJson, deepMerge } = require('./config');
 const ALLOWED = new Set([
   'projectRoot', 'claudeBin', 'companyName', 'ceoName', 'roles', 'models', 'chatModel',
   'maxSteps', 'testRetries', 'funLLM', 'ui', 'accounts', 'activeAccount', 'sessionPerTask', 'maxContextK',
+  'dailyLimit',
 ]);
 const UI_KEYS = { idleDelaySec: [5, 600], defaultZoom: [0.5, 3] };
 const SPEEDS = ['slow', 'normal', 'fast'];
@@ -54,6 +55,13 @@ function validate(patch) {
     out.maxSteps = m;
   }
   if ('funLLM' in out) out.funLLM = !!out.funLLM;
+  // 하루 사용 상한: 0이면 끔. 금액은 Claude Code가 알려주는 API 요금 기준(구독 계정은 추정치)
+  if ('dailyLimit' in out) {
+    const d = out.dailyLimit || {};
+    const cost = Number(d.costUsd || 0);
+    if (!Number.isFinite(cost) || cost < 0 || cost > 10000) throw bad('하루 사용 상한 금액은 0~10000 달러');
+    out.dailyLimit = { tokens: intIn(d.tokens || 0, 0, 1e9, '하루 사용 상한 토큰'), costUsd: Math.round(cost * 100) / 100 };
+  }
   if ('sessionPerTask' in out) out.sessionPerTask = !!out.sessionPerTask;
   if ('maxContextK' in out) out.maxContextK = intIn(out.maxContextK, 20, 800, '대화 길이 한도(k 토큰)');
   if ('ui' in out) {

@@ -34,6 +34,8 @@ class Agents extends EventEmitter {
       const l = this.live[id];
       const s = this.store.staff(id);
       const vac = (this.store.state.vacation || {})[id];
+      // 마지막으로 쓴 업무 대화의 길이 (대시보드 대화 길이 게이지)
+      const last = Object.entries(s.sessions || {}).sort((a, b) => String(b[1].at).localeCompare(String(a[1].at)))[0];
       return {
         id, title: r.title, name: r.name, color: r.color, gender: r.gender || null, character: r.character ?? 0,
         toneMemo: r.toneMemo || '', employment: this.employment(id), vacationSince: vac ? vac.since : null,
@@ -44,6 +46,7 @@ class Agents extends EventEmitter {
         model: this.config.models[id], sessionId: s.sessionId || null,
         chatSessionId: s.chatSessionId || null, lastActiveAt: s.lastActiveAt || null,
         inbox: (this.store.state.inbox[id] || []).length,
+        ctx: last ? { key: last[0], tokens: last[1].ctx || 0, at: last[1].at } : null,
       };
     });
   }
