@@ -1,4 +1,4 @@
-' 창 없이 start.bat 실행
-Set sh = CreateObject("WScript.Shell")
-dir = CreateObject("Scripting.FileSystemObject").GetParentFolderName(WScript.ScriptFullName)
-sh.Run """" & dir & "\start.bat""", 0, False
+Set WshShell = CreateObject("WScript.Shell")
+strPath = CreateObject("Scripting.FileSystemObject").GetParentFolderName(WScript.ScriptFullName)
+WshShell.CurrentDirectory = strPath
+WshShell.Run "node server/launcher.js start", 0, False

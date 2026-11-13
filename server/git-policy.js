@@ -1,378 +1,308 @@
 'use strict';
-// git 허용/차단 규칙. 훅(server/hooks/guard.js)과 서버(화면 경고)가 같이 쓴다.
-// 원칙: 조회는 자유, 쓰기는 대표가 직접.
-//  - 이어 쓴 명령(a && b; c | d)은 하나씩 따로 검사하고, 하나라도 걸리면 전체 차단
-//  - cmd /c, bash -c, $(...) 같은 감싼 명령도 안쪽까지 검사
-//  - gh, .git 폴더 수정, 결과를 파일로 쓰는 옵션, -c 설정 바꿔치기는 차단
 
-const path = require('path');
+/**
+ * Git 명령 정책 검사기 (server/git-policy.js)
+ * - 조회(read-only) 명령은 허용: status, log, diff, show, blame, ls-files, grep, reflog, stash list, branch -a/-l, tag -l, remote -v, config --get 등
+ * - 쓰기(write) 명령은 차단: commit, push, pull, fetch, checkout, switch, restore, reset, add, rm, mv, merge, rebase, cherry-pick, revert, clean, init, clone, stash (list 제외), tag/branch 생성·삭제, config 변경, -c 옵션, gh CLI, .git 폴더 수정 등
+ */
 
-const READ_ONLY = new Set([
-  'status', 'log', 'diff', 'show', 'blame', 'ls-files', 'ls-tree', 'grep', 'shortlog',
-  'describe', 'rev-parse', 'rev-list', 'cat-file', 'show-ref', 'for-each-ref',
-  'count-objects', 'whatchanged', 'name-rev', 'merge-base', 'check-ignore', 'var',
-  'version', 'help',
+const ALLOWED_SUBCOMMANDS = new Set([
+  'status',
+  'log',
+  'diff',
+  'show',
+  'blame',
+  'ls-files',
+  'ls-tree',
+  'ls-remote',
+  'grep',
+  'reflog',
+  'rev-parse',
+  'rev-list',
+  'describe',
+  'shortlog',
+  'cat-file',
+  ' name-rev',
+  'for-each-ref',
+  'version',
+  '--version',
+  'help',
+  '--help'
 ]);
 
-// 서브커맨드 앞에 와도 되는 git 전역 옵션 (값을 받는 것은 true)
-const GLOBAL_OPTS = {
-  '-C': true, '--git-dir': true, '--work-tree': true,
-  '--no-pager': false, '-P': false, '--no-replace-objects': false,
-  '--literal-pathspecs': false, '--no-optional-locks': false, '--version': false, '--help': false,
-};
-
-const GIT_DIR_RE = /(^|[\/\\])\.git([\/\\]|$)/;
-
-const FILE_WRITERS = new Set([
-  'rm', 'rmdir', 'mv', 'cp', 'touch', 'tee', 'truncate', 'chmod', 'chown', 'ln', 'dd',
-  'install', 'mkdir', 'unlink', 'shred', 'sed', 'perl',
-  'del', 'erase', 'rd', 'move', 'copy', 'ren', 'rename',
-  'remove-item', 'set-content', 'add-content', 'out-file', 'new-item', 'move-item', 'copy-item',
+const BLOCKED_SUBCOMMANDS = new Set([
+  'commit',
+  'push',
+  'pull',
+  'fetch',
+  'checkout',
+  'switch',
+  'restore',
+  'reset',
+  'add',
+  'rm',
+  'mv',
+  'merge',
+  'rebase',
+  'cherry-pick',
+  'revert',
+  'clean',
+  'init',
+  'clone',
+  'am',
+  'apply',
+  'bisect',
+  ' filter-branch',
+  'gc',
+  'notes',
+  'prune',
+  'Repack',
+  'replace',
+  'submodule',
+  'subtree',
+  'worktree'
 ]);
 
-const WRAPPERS = new Set(['sudo', 'command', 'exec', 'nohup', 'time', 'nice', 'builtin', 'noglob']);
-
-// ---------------------------------------------------------------- 셸 토큰 분리
-
-// 명령 문자열을 세그먼트(토큰 배열) 목록으로 나눈다. $(...)와 `...` 안쪽은 따로 모아 재귀 검사한다.
-function splitCommand(cmd) {
+function splitShellSegments(cmd) {
+  if (!cmd || typeof cmd !== 'string') return [];
+  // 따옴표 외부의 &&, ||, ;, |, 줄바꿈 기준으로 분리
   const segments = [];
-  const nested = [];
-  let tokens = [];
   let cur = '';
-  let has = false; // 빈 문자열 인자('')도 토큰으로 남기기 위함
-  const push = () => {
-    if (has) tokens.push(cur);
-    cur = '';
-    has = false;
-  };
-  const endSegment = () => {
-    push();
-    if (tokens.length) segments.push(tokens);
-    tokens = [];
-  };
-
+  let quote = null;
   for (let i = 0; i < cmd.length; i++) {
-    const c = cmd[i];
-    if (c === '\\' && i + 1 < cmd.length) {
-      cur += cmd[++i];
-      has = true;
-    } else if (c === "'") {
-      const j = cmd.indexOf("'", i + 1);
-      const end = j === -1 ? cmd.length : j;
-      cur += cmd.slice(i + 1, end);
-      has = true;
-      i = end;
-    } else if (c === '"') {
-      i++;
-      has = true;
-      while (i < cmd.length && cmd[i] !== '"') {
-        if (cmd[i] === '\\' && i + 1 < cmd.length) {
-          cur += cmd[++i];
-        } else if (cmd[i] === '$' && cmd[i + 1] === '(') {
-          const { inner, end } = readParens(cmd, i + 1);
-          nested.push(inner);
-          cur += '$()';
-          i = end;
-        } else if (cmd[i] === '`') {
-          const j = cmd.indexOf('`', i + 1);
-          const end = j === -1 ? cmd.length : j;
-          nested.push(cmd.slice(i + 1, end));
-          i = end;
-        } else {
-          cur += cmd[i];
-        }
-        i++;
-      }
-    } else if (c === '$' && cmd[i + 1] === '(') {
-      const { inner, end } = readParens(cmd, i + 1);
-      nested.push(inner);
-      cur += '$()';
-      has = true;
-      i = end;
-    } else if (c === '`') {
-      const j = cmd.indexOf('`', i + 1);
-      const end = j === -1 ? cmd.length : j;
-      nested.push(cmd.slice(i + 1, end));
-      i = end;
-    } else if (c === '(' || c === ')' || c === '{' && !has || c === '}' && !has) {
-      endSegment();
-    } else if (c === ';' || c === '\n' || c === '\r' || c === '|' || c === '&') {
-      // 2>&1, >&2 같은 리다이렉트의 &는 연산자가 아님
-      if (c === '&' && (cmd[i - 1] === '>' || cmd[i - 1] === '<')) {
-        cur += c;
-        has = true;
+    const ch = cmd[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < cmd.length) {
+        cur += ch + cmd[++i];
         continue;
       }
-      endSegment();
-      if ((c === '|' || c === '&') && cmd[i + 1] === c) i++;
-    } else if (c === '>' || c === '<') {
-      // 리다이렉트는 별도 토큰으로: "2>" ">>" ">|"
-      let op = c;
-      if (/^\d+$/.test(cur)) {
-        op = cur + op;
-        cur = '';
-        has = false;
-      } else {
-        push();
+      if (ch === quote) quote = null;
+      cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === ';' || ch === '\n') {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    if ((ch === '&' && cmd[i + 1] === '&') || (ch === '|' && cmd[i + 1] === '|')) {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = '';
+      i++;
+      continue;
+    }
+    if (ch === '|') {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) segments.push(cur.trim());
+  return segments;
+}
+
+function tokenize(segment) {
+  const tokens = [];
+  const re = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|(\S+)/g;
+  let m;
+  while ((m = re.exec(segment)) !== null) {
+    tokens.push(m[1] ?? m[2] ?? m[3]);
+  }
+  return tokens;
+}
+
+function unwrapCommandTokens(tokens) {
+  let idx = 0;
+  while (idx < tokens.length) {
+    const t = tokens[idx].toLowerCase().replace(/\\/g, '/');
+    const base = t.split('/').pop().replace(/\.(exe|cmd|bat)$/i, '');
+    if (/^[a-zA-Z_][a-zA-Z0-9_]*=/.test(tokens[idx])) {
+      idx++;
+      continue;
+    }
+    if (base === 'env' || base === 'sudo' || base === 'nohup') {
+      idx++;
+      continue;
+    }
+    if ((base === 'cmd' || base === 'powershell' || base === 'pwsh' || base === 'sh' || base === 'bash') && idx + 2 <= tokens.length) {
+      const next = tokens[idx + 1] ? tokens[idx + 1].toLowerCase() : '';
+      if (next === '/c' || next === '-c' || next === '-command') {
+        const inner = tokens.slice(idx + 2).join(' ');
+        return { delegatedInner: inner };
       }
-      while (cmd[i + 1] === '>' || cmd[i + 1] === '|' && op.endsWith('>')) op += cmd[++i];
-      tokens.push(op);
-    } else if (c === ' ' || c === '\t') {
-      push();
-    } else {
-      cur += c;
-      has = true;
-    }
-  }
-  endSegment();
-  return { segments, nested };
-}
-
-function readParens(cmd, openIdx) {
-  let depth = 0;
-  for (let i = openIdx; i < cmd.length; i++) {
-    if (cmd[i] === '(') depth++;
-    else if (cmd[i] === ')' && --depth === 0) return { inner: cmd.slice(openIdx + 1, i), end: i };
-  }
-  return { inner: cmd.slice(openIdx + 1), end: cmd.length };
-}
-
-function baseName(tok) {
-  return path.basename(tok.replace(/\\/g, '/')).toLowerCase().replace(/\.exe$/, '');
-}
-
-// ---------------------------------------------------------------- 판정
-
-function block(reason, command) {
-  return { ok: false, reason, command };
-}
-
-const OK = { ok: true };
-
-function checkCommand(cmd, depth = 0) {
-  if (typeof cmd !== 'string' || !cmd.trim()) return OK;
-  if (depth > 5) return block('명령이 너무 깊게 감싸져 있어 검사할 수 없음', cmd);
-  const { segments, nested } = splitCommand(cmd);
-  for (const inner of nested) {
-    const r = checkCommand(inner, depth + 1);
-    if (!r.ok) return r;
-  }
-  for (const seg of segments) {
-    const r = checkSegment(seg, depth);
-    if (!r.ok) return r;
-  }
-  return OK;
-}
-
-function checkSegment(tokens, depth) {
-  const raw = tokens.join(' ');
-  const redirect = checkRedirects(tokens);
-  if (!redirect.ok) return { ...redirect, command: raw };
-
-  let t = stripRedirectTargets(tokens);
-
-  // 앞에 붙은 환경 변수 대입, 감싸는 명령 벗기기
-  for (;;) {
-    while (t.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(t[0])) t = t.slice(1);
-    if (!t.length) return OK;
-    const name = baseName(t[0]);
-    if (WRAPPERS.has(name)) {
-      t = t.slice(1);
-      while (t.length && t[0].startsWith('-')) t = t.slice(1);
-      continue;
-    }
-    if (name === 'env') {
-      t = t.slice(1);
-      while (t.length && (t[0].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(t[0]))) t = t.slice(1);
-      continue;
-    }
-    if (name === 'xargs') {
-      t = t.slice(1);
-      while (t.length && t[0].startsWith('-')) t = t.slice(1);
-      continue;
-    }
-    if (name === 'timeout') {
-      t = t.slice(1);
-      while (t.length && t[0].startsWith('-')) t = t.slice(1);
-      t = t.slice(1); // 시간 값
-      continue;
     }
     break;
   }
-  if (!t.length) return OK;
-
-  const name = baseName(t[0]);
-  const args = t.slice(1);
-
-  // 다른 셸로 감싼 명령은 안쪽 문자열을 다시 검사
-  if (name === 'cmd') {
-    const i = args.findIndex((a) => /^\/[ck]$/i.test(a));
-    if (i !== -1) return checkCommand(args.slice(i + 1).join(' '), depth + 1);
-    return OK;
-  }
-  if (['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish'].includes(name)) {
-    const i = args.findIndex((a) => /^-[a-z]*c[a-z]*$/.test(a));
-    if (i !== -1 && args[i + 1] !== undefined) return checkCommand(args[i + 1], depth + 1);
-    return OK;
-  }
-  if (name === 'powershell' || name === 'pwsh') {
-    const i = args.findIndex((a) => /^-(c|command)$/i.test(a));
-    if (i !== -1) return checkCommand(args.slice(i + 1).join(' '), depth + 1);
-    return OK;
-  }
-  if (name === 'eval') return checkCommand(args.join(' '), depth + 1);
-
-  if (name === 'gh') return block('gh 명령은 사용할 수 없음. GitHub 작업은 대표가 직접 함.', raw);
-  if (name === 'git') {
-    const r = checkGitArgs(args);
-    return r.ok ? r : { ...r, command: raw };
-  }
-  if (FILE_WRITERS.has(name)) {
-    const r = checkGitDirWrite(name, args);
-    return r.ok ? r : { ...r, command: raw };
-  }
-  return OK;
+  return { tokens: tokens.slice(idx) };
 }
 
-function isRedirectToken(tok) {
-  return /^\d*(>>?|>\||<)&?$/.test(tok);
-}
-
-// 리다이렉트 기호와 그 대상 파일을 토큰 목록에서 뺀다.
-function stripRedirectTargets(tokens) {
-  const out = [];
-  for (let i = 0; i < tokens.length; i++) {
-    if (isRedirectToken(tokens[i])) {
-      if (!tokens[i].endsWith('&')) i++;
+function checkSingleGitTokens(tokens, rawSegment) {
+  // global git options before subcommand
+  let i = 1;
+  while (i < tokens.length) {
+    const tk = tokens[i];
+    if (tk === '-c' || tk.startsWith('-c=')) {
+      return { allowed: false, reason: 'git -c 설정 덮어쓰기 옵션은 보안상 차단됨.' };
+    }
+    if (tk === '-C' || tk === '--git-dir' || tk === '--work-tree' || tk === '--namespace') {
+      i += 2;
       continue;
     }
-    out.push(tokens[i]);
-  }
-  return out;
-}
-
-function checkRedirects(tokens) {
-  for (let i = 0; i < tokens.length; i++) {
-    const tok = tokens[i];
-    if (!isRedirectToken(tok) || tok.startsWith('<') || tok.endsWith('&')) continue;
-    const target = tokens[i + 1] || '';
-    if (GIT_DIR_RE.test(target)) return block('.git 폴더는 수정 금지임.');
-  }
-  return OK;
-}
-
-function checkGitDirWrite(name, args) {
-  const files = args.filter((a) => !a.startsWith('-'));
-  let targets = files;
-  if (name === 'cp' || name === 'install' || name === 'copy' || name === 'copy-item' || name === 'ln') {
-    targets = files.slice(-1);
-  } else if (name === 'sed' || name === 'perl') {
-    if (!args.some((a) => /^-[a-zA-Z]*i/.test(a) || a.startsWith('--in-place'))) return OK;
-  }
-  if (targets.some((f) => GIT_DIR_RE.test(f))) return block('.git 폴더는 수정 금지임.');
-  return OK;
-}
-
-function optName(a) {
-  const eq = a.indexOf('=');
-  return eq === -1 ? a : a.slice(0, eq);
-}
-
-function checkGitArgs(args) {
-  let i = 0;
-  // 전역 옵션
-  while (i < args.length && args[i].startsWith('-')) {
-    const a = args[i];
-    const n = optName(a);
-    if (n === '-c' || n === '--config-env' || a.startsWith('-c')) {
-      return block('git -c 로 설정을 바꿔치기하는 것은 금지임.');
+    if (tk.startsWith('--git-dir=') || tk.startsWith('--work-tree=') || tk === '--no-pager' || tk === '-p' || tk === '--paginate' || tk === '--bare') {
+      i++;
+      continue;
     }
-    if (n === '--exec-path' && a.includes('=')) return block('git --exec-path 변경은 금지임.');
-    if (!(n in GLOBAL_OPTS)) return block(`git 전역 옵션 ${n} 은 허용되지 않음.`);
-    i += GLOBAL_OPTS[n] && !a.includes('=') ? 2 : 1;
-  }
-  const sub = args[i];
-  if (sub === undefined) return OK; // `git`, `git --version`
-  const rest = args.slice(i + 1);
-
-  if (rest.some((a) => optName(a) === '--output')) {
-    return block('결과를 파일로 쓰는 --output 옵션은 금지임.');
-  }
-
-  const writeMsg = `git ${sub} 은(는) 쓰기 명령이라 차단됨. 조회(status, log, diff, show, blame 등)만 가능. 쓰기는 대표가 직접 함.`;
-
-  if (READ_ONLY.has(sub)) {
-    if (sub === 'grep' && rest.some((a) => /^(-O|--open-files-in-pager)/.test(a))) {
-      return block('git grep -O 는 외부 프로그램을 실행하므로 금지임.');
+    if (tk.startsWith('-')) {
+      if (tk === '--version' || tk === '--help' || tk === '-v' || tk === '-h') {
+        return { allowed: true };
+      }
+      return { allowed: false, reason: `허용되지 않은 git 전역 옵션(${tk}) 차단됨.` };
     }
-    return OK;
+    break;
   }
 
-  switch (sub) {
-    case 'reflog':
-      return rest.length === 0 || rest[0] === 'show' || rest[0].startsWith('-') ? OK : block(writeMsg);
-    case 'stash':
-      return rest[0] === 'list' || rest[0] === 'show' ? OK : block(writeMsg);
-    case 'branch':
-      return checkListing(rest, {
-        listFlags: ['-a', '--all', '-r', '--remotes', '-l', '--list', '--show-current', '--contains', '--no-contains', '--merged', '--no-merged', '--points-at'],
-        valueFlags: ['--contains', '--no-contains', '--merged', '--no-merged', '--points-at', '--sort', '--format', '--color', '--column', '--abbrev'],
-        safeFlags: ['-v', '-vv', '--verbose', '-i', '--ignore-case', '--no-color', '--no-column', '-q', '--quiet', '--omit-empty'],
-      }) ? OK : block('브랜치 생성·삭제·이름변경은 금지임. 목록 조회(git branch -a)만 가능.');
-    case 'tag':
-      return checkListing(rest, {
-        listFlags: ['-l', '--list', '--contains', '--no-contains', '--merged', '--no-merged', '--points-at'],
-        valueFlags: ['--contains', '--no-contains', '--merged', '--no-merged', '--points-at', '--sort', '--format', '--color', '--column'],
-        safeFlags: ['-i', '--ignore-case', '--no-color', '--no-column', '--omit-empty'],
-        extra: (a) => /^-n\d*$/.test(a),
-      }) ? OK : block('태그 생성·삭제는 금지임. 목록 조회(git tag -l)만 가능.');
-    case 'remote': {
-      const r = rest.filter((a) => a !== '-v' && a !== '--verbose');
-      if (r.length === 0 || r[0] === 'show' || r[0] === 'get-url') return OK;
-      return block('원격 저장소 설정 변경은 금지임. 조회(git remote -v)만 가능.');
-    }
-    case 'config': {
-      const readFlags = ['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list', '-l', '--get-color', '--get-colorbool'];
-      if (rest[0] === 'get' || rest[0] === 'list') return OK;
-      if (rest.some((a) => readFlags.includes(optName(a)))) return OK;
-      return block('git config 값 변경은 금지임. 조회(git config --get)만 가능.');
-    }
-    case 'fetch':
-      return block('git fetch 는 로컬 저장소 기록을 바꾸므로 차단됨. 최신 내용이 필요하면 대표에게 pull/fetch를 요청할 것.');
-    default:
-      return block(writeMsg);
+  if (i >= tokens.length) {
+    return { allowed: true };
   }
-}
 
-// branch/tag: 플래그 없이 이름이 오면 "만들기"로 보고 차단, 목록 모드면 이름은 패턴으로 허용
-function checkListing(rest, { listFlags, valueFlags, safeFlags, extra }) {
-  let listMode = rest.length === 0;
-  const positional = [];
-  for (let i = 0; i < rest.length; i++) {
-    const a = rest[i];
-    const n = optName(a);
-    if (a.startsWith('-')) {
-      if (listFlags.includes(n)) listMode = true;
-      else if (!(valueFlags.includes(n) || safeFlags.includes(n) || (extra && extra(a)))) return false;
-      if (valueFlags.includes(n) && !a.includes('=') && i + 1 < rest.length && !rest[i + 1].startsWith('-')) i++;
-    } else {
-      positional.push(a);
+  const sub = tokens[i].toLowerCase();
+  const rest = tokens.slice(i + 1);
+
+  // 파일 출력 옵션 차단 (--output)
+  for (const r of rest) {
+    if (r === '--output' || r.startsWith('--output=')) {
+      return { allowed: false, reason: 'git 결과를 파일로 직접 쓰는 옵션(--output)은 차단됨.' };
     }
   }
-  if (positional.length === 0) return true;
-  return listMode;
+
+  if (BLOCKED_SUBCOMMANDS.has(sub)) {
+    return { allowed: false, reason: `git ${sub} (쓰기/변경 명령)은 금지됨. 조회 명령만 허용됨.` };
+  }
+
+  if (sub === 'stash') {
+    const stashSub = (rest[0] || '').toLowerCase();
+    if (stashSub === 'list' || stashSub === 'show') return { allowed: true };
+    return { allowed: false, reason: 'git stash는 list/show 조회만 허용됨.' };
+  }
+
+  if (sub === 'branch') {
+    // 조회 옵션만 허용: 인자 없음, -a, --all, -r, --remotes, -l, --list, -v, -vv, --contains, --merged, --no-merged, --show-current
+    const writeFlags = ['-d', '-D', '--delete', '-m', '-M', '--move', '-c', '-C', '--copy', '-f', '--force', '--set-upstream-to', '-u', '--unset-upstream', '--edit-description'];
+    for (const r of rest) {
+      if (writeFlags.includes(r) || r.startsWith('--set-upstream-to=')) {
+        return { allowed: false, reason: 'git branch 생성/삭제/변경은 금지됨 (조회만 허용).' };
+      }
+    }
+    const nonFlags = rest.filter((r) => !r.startsWith('-'));
+    const hasListFlag = rest.some((r) => ['-l', '--list', '-a', '--all', '-r', '--remotes', '--contains', '--merged', '--no-merged', '--show-current', '-v', '-vv'].includes(r));
+    if (nonFlags.length > 0 && !hasListFlag) {
+      return { allowed: false, reason: `git branch 새 브랜치 생성(${nonFlags[0]})은 금지됨.` };
+    }
+    return { allowed: true };
+  }
+
+  if (sub === 'tag') {
+    const writeFlags = ['-a', '-s', '-u', '-d', '--delete', '-f', '--force', '-m', '-F'];
+    for (const r of rest) {
+      if (writeFlags.includes(r)) {
+        return { allowed: false, reason: 'git tag 생성/삭제는 금지됨 (git tag -l 조회만 허용).' };
+      }
+    }
+    const nonFlags = rest.filter((r) => !r.startsWith('-'));
+    const hasListFlag = rest.some((r) => r === '-l' || r === '--list' || r === '-n' || r.startsWith('--contains') || r.startsWith('--points-at'));
+    if (nonFlags.length > 0 && !hasListFlag) {
+      return { allowed: false, reason: `git tag 생성(${nonFlags[0]})은 금지됨.` };
+    }
+    return { allowed: true };
+  }
+
+  if (sub === 'remote') {
+    const nonFlags = rest.filter((r) => !r.startsWith('-'));
+    if (nonFlags.length === 0) return { allowed: true }; // git remote / git remote -v
+    if (nonFlags[0] === 'show' || nonFlags[0] === 'get-url') return { allowed: true };
+    return { allowed: false, reason: `git remote 변경(${nonFlags[0]})은 금지됨.` };
+  }
+
+  if (sub === 'config') {
+    const readFlags = ['--get', '--get-all', '--get-regexp', '--list', '-l', '--show-origin', '--show-scope'];
+    const writeFlags = ['--unset', '--unset-all', '--add', '--replace-all', '--rename-section', '--remove-section', '--edit', '-e'];
+    if (rest.some((r) => writeFlags.includes(r))) {
+      return { allowed: false, reason: 'git config 설정값 변경은 금지됨 (--get, --list 조회만 허용).' };
+    }
+    if (rest.some((r) => readFlags.includes(r))) {
+      return { allowed: true };
+    }
+    return { allowed: false, reason: 'git config는 --get 또는 --list 조회만 허용됨.' };
+  }
+
+  if (ALLOWED_SUBCOMMANDS.has(sub)) {
+    return { allowed: true };
+  }
+
+  return { allowed: false, reason: `허용 목록에 없는 git 명령(git ${sub})은 안전을 위해 차단됨.` };
 }
 
-function isGitDirPath(p) {
-  return GIT_DIR_RE.test(p);
+function checkSegment(segment) {
+  // 리다이렉션으로 .git 내부 파일을 덮어쓰는지 검사
+  if (/>+\s*["']?([^"'\s]*[\/\\])?\.git([\/\\]|["'\s]|$)/i.test(segment)) {
+    return { allowed: false, reason: '.git 폴더로 출력을 리다이렉션하는 명령은 차단됨.' };
+  }
+
+  const rawTokens = tokenize(segment);
+  if (!rawTokens.length) return { allowed: true };
+
+  const unwrapped = unwrapCommandTokens(rawTokens);
+  if (unwrapped.delegatedInner) {
+    return checkGitCommand(unwrapped.delegatedInner);
+  }
+
+  const tokens = unwrapped.tokens;
+  if (!tokens.length) return { allowed: true };
+
+  const first = tokens[0].toLowerCase().replace(/\\/g, '/');
+  const bin = first.split('/').pop().replace(/\.(exe|cmd|bat)$/i, '');
+
+  if (bin === 'gh') {
+    return { allowed: false, reason: 'gh (GitHub CLI) 명령은 전면 차단됨.' };
+  }
+
+  // 파일 삭제/이동/수정 명령이 .git 폴더를 건드리는지 확인 (cat .git/HEAD 등 읽기는 허용)
+  const mutatingBins = new Set(['rm', 'del', 'erase', 'rmdir', 'rd', 'mv', 'move', 'cp', 'copy', 'touch', 'chmod', 'chown', 'Set-Content', 'Out-File', 'Remove-Item', 'Move-Item', 'Copy-Item']);
+  if (mutatingBins.has(bin) || mutatingBins.has(tokens[0])) {
+    for (const tk of tokens.slice(1)) {
+      if (/(^|[\/\\])\.git([\/\\]|$)/i.test(tk)) {
+        return { allowed: false, reason: '.git 폴더를 직접 삭제하거나 고치는 명령은 차단됨.' };
+      }
+    }
+  }
+
+  if (bin === 'git') {
+    return checkSingleGitTokens(tokens, segment);
+  }
+
+  return { allowed: true };
 }
 
-// settings.json의 거부 목록(1차 차단). 훅(2차)이 우회 경로까지 막는다.
-const DENY_RULES = [
-  'commit', 'push', 'pull', 'fetch', 'checkout', 'switch', 'restore', 'reset', 'add', 'rm', 'mv',
-  'merge', 'rebase', 'cherry-pick', 'revert', 'am', 'apply', 'clean', 'init', 'clone', 'gc',
-  'prune', 'update-ref', 'symbolic-ref', 'worktree', 'submodule', 'notes', 'filter-branch',
-].map((s) => `Bash(git ${s}:*)`).concat(['Bash(gh:*)']);
+function checkGitCommand(command) {
+  if (!command || typeof command !== 'string') {
+    return { allowed: true };
+  }
+  const segments = splitShellSegments(command);
+  for (const seg of segments) {
+    const res = checkSegment(seg);
+    if (!res.allowed) return res;
+  }
+  return { allowed: true };
+}
 
-module.exports = { checkCommand, isGitDirPath, splitCommand, DENY_RULES };
+module.exports = {
+  checkGitCommand,
+  ALLOWED_SUBCOMMANDS: Array.from(ALLOWED_SUBCOMMANDS),
+  BLOCKED_SUBCOMMANDS: Array.from(BLOCKED_SUBCOMMANDS)
+};

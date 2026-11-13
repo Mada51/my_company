@@ -1,75 +1,113 @@
 'use strict';
-// 서버 시작 시 역할 폴더를 준비한다.
-//  - roles/<역할>/.claude/settings.json : 1차 거부 규칙 + 2차 검사 훅 등록 (PC마다 경로가 달라 git 제외)
-//  - roles/<역할>/PERSONA.md            : 설정의 이름·말투로 자동 생성 (git 제외)
-//  - roles/<역할>/outputs/, shared/
+
+/**
+ * 역할별 폴더, .claude/settings.json 권한 규칙, PERSONA.md 자동 생성기 (server/setup.js)
+ * - 1차 차단: .claude/settings.json 의 deny 목록으로 git 쓰기 명령 및 gh 차단
+ * - 2차 차단: PreToolUse 훅으로 server/hooks/guard.js 실행 (git 조회만 허용, 쓰기 권한 검사)
+ * - PERSONA.md: 대표 이름, 회사 이름, 동료 목록, 자신의 이름·성별·말투 메모 반영
+ */
 
 const fs = require('fs');
 const path = require('path');
-const { ROLE_IDS } = require('./config');
-const { DENY_RULES } = require('./git-policy');
-const { isEmployed } = require('./staff');
+const { BLOCKED_SUBCOMMANDS } = require('./git-policy');
 
-function hookCommand(root, role) {
-  const q = (s) => JSON.stringify(s);
-  const guard = path.join(root, 'server', 'hooks', 'guard.js');
-  const log = path.join(root, 'data', 'live', 'guard.jsonl');
-  return `${q(process.execPath)} ${q(guard)} --role ${role} --root ${q(root)} --log ${q(log)}`;
-}
+function buildClaudeSettings(rootDir, roleId) {
+  const guardPath = path.join(rootDir, 'server', 'hooks', 'guard.js').replace(/\\/g, '/');
+  const denyList = [
+    'Bash(gh *)',
+    'Bash(git -c *)',
+    ...BLOCKED_SUBCOMMANDS.map((sub) => `Bash(git ${sub.trim()} *)`),
+    ...BLOCKED_SUBCOMMANDS.map((sub) => `Bash(git ${sub.trim()})`)
+  ];
 
-function roleSettings(root, role) {
   return {
-    permissions: { deny: DENY_RULES },
+    permissions: {
+      allow: [
+        'Read(*)',
+        'Glob(*)',
+        'Grep(*)',
+        'LS(*)',
+        'Bash(*)',
+        'Write(*)',
+        'Edit(*)',
+        'MultiEdit(*)'
+      ],
+      deny: denyList
+    },
     hooks: {
       PreToolUse: [
         {
-          matcher: 'Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit',
-          hooks: [{ type: 'command', command: hookCommand(root, role) }],
-        },
-      ],
-    },
+          matcher: 'Bash|Write|Edit|MultiEdit|NotebookEdit',
+          hooks: [
+            {
+              type: 'command',
+              command: `node "${guardPath}"`
+            }
+          ]
+        }
+      ]
+    }
   };
 }
 
-function personaText(config, role) {
-  const r = config.roles[role];
-  if (!isEmployed(config, role)) return `# 인물 설정 (자동 생성)\n\n- ${r.title} 자리는 공석. 채용하면 다시 만들어진다.\n`;
-  const ceo = `${config.ceoName}님`;
-  const lines = [
-    '# 인물 설정 (자동 생성 — 직접 고치지 말고 설정에서 바꿀 것)',
-    '',
-    `- 회사: ${config.companyName}`,
-    `- 대표: ${ceo} (대표를 부를 때는 항상 "${ceo}")`,
-    `- 나: ${r.title} 담당 ${r.name}`,
-  ];
-  if (r.gender) lines.push(`- 성별: ${r.gender}`);
-  if (r.toneMemo) lines.push(`- 성격·말투: ${r.toneMemo} (입버릇은 가끔만, 한 답변에 많아야 한 번)`);
-  lines.push('', '## 동료');
-  for (const id of ROLE_IDS) {
-    if (id === role || !isEmployed(config, id)) continue;
-    const o = config.roles[id];
-    lines.push(`- ${o.title}: ${o.name} (역할 ID ${id})`);
+function buildPersonaMd(config, staffMember, allStaff) {
+  const companyName = config.companyName || 'Mada AI Agent Company';
+  const ceoTitle = `${config.ceoName || '조이'}님`;
+  const colleagues = allStaff
+    .filter((s) => s.active)
+    .map((s) => `- **${s.roleName} (${s.name}, ${s.gender})**: ${s.habit || '성실한 동료'}`)
+    .join('\n');
+
+  return `# ${staffMember.roleName} 담당 인물 설정 (자동 생성됨)
+
+- **소속 회사**: ${companyName}
+- **대표 호칭**: ${ceoTitle} (반드시 "${ceoTitle}"으로 부를 것)
+- **내 역할**: ${staffMember.roleName} (\`${staffMember.id}\`)
+- **내 이름**: ${staffMember.name} (${staffMember.gender})
+- **성격 및 말투 메모**: ${staffMember.habit || '자연스럽고 친근한 20대 한국인 직장인 말투'}
+
+## 말투 규칙
+1. **사적 대화, 동료끼리 보내는 쪽지, 오브젝트 상호작용 대사**:
+   - 딱딱하지 않은 20대 한국인 직장인 말투를 사용할 것.
+   - 외국인이 한국어 번역투로 말하는 설정("오 마이 갓", "리얼리?", "노 웨이" 등 영어 섞기)은 절대 금지함.
+   - 유행어나 줄임말(ㅋㅋ, ㄹㅇ, 킹받네, 레전드 등)은 남발하지 말고 **한 답변에 많아야 1개**까지만 자연스럽게 섞을 것.
+2. **파일로 남기는 업무 산출물(\`shared/\`)과 ${ceoTitle}께 올리는 공식 보고서**:
+   - 명확하고 읽기 쉬운 개조식 한국어로 작성할 것.
+
+## 현재 동료 목록
+${colleagues}
+`;
+}
+
+function syncRoleEnvironment(rootDir, config) {
+  const rolesDir = path.join(rootDir, 'roles');
+  const sharedDir = path.join(rootDir, 'shared');
+  const uploadsDir = path.join(sharedDir, 'uploads');
+  const dataLiveDir = path.join(rootDir, 'data', 'live');
+  const dataMockDir = path.join(rootDir, 'data', 'mock');
+
+  for (const d of [rolesDir, sharedDir, uploadsDir, dataLiveDir, dataMockDir]) {
+    fs.mkdirSync(d, { recursive: true });
   }
-  return lines.join('\n') + '\n';
-}
 
-function writeIfChanged(file, text) {
-  try {
-    if (fs.readFileSync(file, 'utf8') === text) return false;
-  } catch {}
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, text);
-  return true;
-}
+  const staffList = Array.isArray(config.staff) ? config.staff : [];
+  for (const member of staffList) {
+    const roleDir = path.join(rolesDir, member.id);
+    const claudeDir = path.join(roleDir, '.claude');
+    const outputsDir = path.join(roleDir, 'outputs');
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.mkdirSync(outputsDir, { recursive: true });
 
-function setupRoles(root, config) {
-  fs.mkdirSync(path.join(root, 'shared'), { recursive: true });
-  for (const role of ROLE_IDS) {
-    const dir = path.join(root, 'roles', role);
-    fs.mkdirSync(path.join(dir, 'outputs'), { recursive: true });
-    writeIfChanged(path.join(dir, '.claude', 'settings.json'), JSON.stringify(roleSettings(root, role), null, 2) + '\n');
-    writeIfChanged(path.join(dir, 'PERSONA.md'), personaText(config, role));
+    const settingsFile = path.join(claudeDir, 'settings.json');
+    fs.writeFileSync(settingsFile, JSON.stringify(buildClaudeSettings(rootDir, member.id), null, 2), 'utf8');
+
+    const personaFile = path.join(roleDir, 'PERSONA.md');
+    fs.writeFileSync(personaFile, buildPersonaMd(config, member, staffList), 'utf8');
   }
 }
 
-module.exports = { setupRoles, roleSettings, personaText };
+module.exports = {
+  syncRoleEnvironment,
+  buildClaudeSettings,
+  buildPersonaMd
+};

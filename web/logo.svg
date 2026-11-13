@@ -1,10 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" shape-rendering="crispEdges">
-  <!-- 포켓 컴퍼니 로고: 초록 도트 건물 (원본 로고가 생기면 이 파일을 교체) -->
-  <rect x="4" y="4" width="40" height="40" rx="10" fill="#22C55E"/>
-  <rect x="14" y="12" width="20" height="26" fill="#0f3d22"/>
-  <rect x="17" y="15" width="4" height="4" fill="#c9f7d8"/>
-  <rect x="27" y="15" width="4" height="4" fill="#c9f7d8"/>
-  <rect x="17" y="22" width="4" height="4" fill="#c9f7d8"/>
-  <rect x="27" y="22" width="4" height="4" fill="#7fe0a3"/>
-  <rect x="21" y="30" width="6" height="8" fill="#c9f7d8"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#111827" stroke="#22C55E" stroke-width="4"/>
+  <!-- Pixel C / Building motif in #22C55E -->
+  <rect x="16" y="14" width="32" height="6" rx="2" fill="#22C55E"/>
+  <rect x="16" y="14" width="8" height="36" rx="2" fill="#22C55E"/>
+  <rect x="16" y="44" width="32" height="6" rx="2" fill="#22C55E"/>
+  <!-- Office windows -->
+  <rect x="30" y="24" width="6" height="6" fill="#4ADE80"/>
+  <rect x="40" y="24" width="6" height="6" fill="#22C55E"/>
+  <rect x="30" y="34" width="6" height="6" fill="#22C55E"/>
+  <rect x="40" y="34" width="6" height="6" fill="#4ADE80"/>
 </svg>

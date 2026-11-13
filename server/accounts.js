@@ -1,183 +1,162 @@
 'use strict';
-// AI 계정 연동 (SPEC §11.4)
-//  - "이 PC 로그인"(id default): 이 PC 터미널에서 로그인한 claude를 그대로 쓴다. 다른 계정처럼 지우고 다시 추가할 수 있다.
-//  - 구독 계정: 계정마다 Claude 설정 폴더(CLAUDE_CONFIG_DIR)를 따로 둔다.
-//  - API 키 계정: ANTHROPIC_API_KEY로 실행. 키는 config.local.json에만 저장하고 화면에는 끝 4자리만 보낸다.
-//  - `사용`으로 고른 계정(activeAccount)으로 모든 실행을 한다.
-// 이 PC에서 검증한 것은 기본 계정뿐이다. 두 번째 계정·API 키·macOS 키체인 분리는 확인 필요(부록 B 14).
+
+/**
+ * Claude 다중 계정 관리 모듈 (server/accounts.js)
+ * - 구독 로그인 계정: 계정별 전용 폴더(CLAUDE_CONFIG_DIR)로 분리
+ * - API 키 계정: ANTHROPIC_API_KEY 환경 변수 주입
+ * - 연결 확인 및 OS별 로그인 터미널 열기 지원
+ */
 
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
-const { buildEnv } = require('./runner');
+const { spawn, execFileSync } = require('child_process');
 
-function err(code, message) {
-  return Object.assign(new Error(message), { code });
-}
-
-const DEFAULT = { id: 'default', name: '이 PC 로그인', type: 'subscription', configDir: null };
-
-// 고정된 기본 계정은 없다(참고 저장소 v0.7.0). 목록이 비어 있을 때만 "이 PC 로그인"으로 시작한다
-function accountsOf(config) {
-  const list = Array.isArray(config.accounts) && config.accounts.length ? config.accounts : [DEFAULT];
-  return list.map((a) => (a.id === 'default' && a.name === '기본 계정' ? { ...a, name: DEFAULT.name } : a));
-}
-
-function activeOf(config) {
-  const list = accountsOf(config);
-  return list.find((a) => a.id === config.activeAccount) || list[0];
-}
-
-// 화면용: API 키는 가린다
-function publicList(config) {
-  const active = activeOf(config).id;
-  return accountsOf(config).map(({ apiKey, ...a }) => ({
-    ...a, active: a.id === active, apiKeyHint: apiKey ? `…${String(apiKey).slice(-4)}` : null,
-  }));
-}
-
-function configDirOf(root, a) {
-  if (a.type === 'subscription' && a.id === 'default') return a.configDir || null;
-  return a.configDir || path.join(root, 'data', 'accounts', a.id);
-}
-
-// 실행 환경 변수 (null = 그 변수를 지움)
-function envFor(root, a) {
-  if (a.type === 'apikey') return { ANTHROPIC_API_KEY: a.apiKey, CLAUDE_CONFIG_DIR: configDirOf(root, a) };
-  const dir = configDirOf(root, a);
-  if (!dir) return { ANTHROPIC_API_KEY: null };
-  return { CLAUDE_CONFIG_DIR: dir, ANTHROPIC_API_KEY: null };
-}
-
-function shq(s) {
-  return `'${String(s).replace(/'/g, `'\\''`)}'`;
-}
-
-class Accounts {
-  // save(patch): config.local.json에 저장하고 설정을 다시 읽는다
-  constructor({ root, getConfig, save, mock = false }) {
-    this.root = root;
+class AccountManager {
+  constructor(rootDir, getConfig, saveLocalConfig) {
+    this.rootDir = rootDir;
     this.getConfig = getConfig;
-    this.save = save;
-    this.mock = mock;
+    this.saveLocalConfig = saveLocalConfig;
+    this.accountsDir = path.join(rootDir, 'data', 'accounts');
+    fs.mkdirSync(this.accountsDir, { recursive: true });
   }
 
-  get config() {
-    return this.getConfig();
+  listAccounts() {
+    const cfg = this.getConfig();
+    const activeId = cfg.activeAccountId || 'default';
+    const custom = Array.isArray(cfg.accounts) ? cfg.accounts : [];
+    const defaultAcc = {
+      id: 'default',
+      name: '기본 Claude 계정 (PC 기본 로그인)',
+      type: 'subscription',
+      isDefault: true
+    };
+    const all = [defaultAcc, ...custom];
+    return all.map((a) => ({
+      id: a.id,
+      name: a.name,
+      type: a.type || 'subscription',
+      isDefault: !!a.isDefault,
+      active: a.id === activeId,
+      maskedKey: a.type === 'apiKey' && a.apiKey ? `${a.apiKey.slice(0, 8)}...${a.apiKey.slice(-4)}` : undefined,
+      configDir: a.type === 'subscription' && !a.isDefault ? path.join(this.accountsDir, a.id) : undefined
+    }));
   }
 
-  list() {
-    return publicList(this.config);
-  }
+  getActiveAccountEnv() {
+    const cfg = this.getConfig();
+    const activeId = cfg.activeAccountId || 'default';
+    if (activeId === 'default') return {};
 
-  find(id) {
-    const a = accountsOf(this.config).find((x) => x.id === id);
-    if (!a) throw err(404, `없는 계정: ${id}`);
-    return a;
-  }
+    const custom = Array.isArray(cfg.accounts) ? cfg.accounts : [];
+    const acc = custom.find((a) => a.id === activeId);
+    if (!acc) return {};
 
-  env() {
-    return envFor(this.root, activeOf(this.config));
-  }
-
-  add({ name, type = 'subscription', apiKey } = {}) {
-    const list = accountsOf(this.config);
-    if (type === 'thispc') {
-      // 지운 "이 PC 로그인"을 다시 추가
-      if (list.some((a) => a.id === 'default')) throw err(409, '이 PC 로그인 계정이 이미 있음');
-      this.save({ accounts: [...list, { ...DEFAULT }] });
-      return publicList(this.config).find((x) => x.id === 'default');
+    if (acc.type === 'apiKey' && acc.apiKey) {
+      return { ANTHROPIC_API_KEY: acc.apiKey };
     }
-    if (!['subscription', 'apikey'].includes(type)) throw err(400, '계정 종류는 subscription 또는 apikey');
-    if (type === 'apikey' && !/^sk-ant-\S{10,}$/.test(String(apiKey || '').trim())) throw err(400, 'API 키 형식이 아님 (sk-ant-…)');
-    let n = list.length;
-    let id;
-    do id = `acc-${++n}`; while (list.some((a) => a.id === id));
-    const a = { id, name: String(name || '').trim() || (type === 'apikey' ? `API 키 ${n}` : `구독 계정 ${n}`), type, configDir: null };
-    if (type === 'apikey') a.apiKey = String(apiKey).trim();
-    fs.mkdirSync(configDirOf(this.root, a), { recursive: true });
-    this.save({ accounts: [...list, a] });
-    return publicList(this.config).find((x) => x.id === id);
+    if (acc.type === 'subscription') {
+      const dir = path.join(this.accountsDir, acc.id);
+      fs.mkdirSync(dir, { recursive: true });
+      return { CLAUDE_CONFIG_DIR: dir };
+    }
+    return {};
   }
 
-  remove(id) {
-    const a = this.find(id);
-    if (activeOf(this.config).id === id) throw err(409, '사용 중인 계정은 지울 수 없음. 다른 계정을 먼저 사용할 것');
-    this.save({ accounts: accountsOf(this.config).filter((x) => x.id !== id) });
-    return { ok: true };
+  addAccount({ name, type, apiKey }) {
+    if (!name || !name.trim()) throw new Error('계정 이름을 입력해 주세요.');
+    const cfg = this.getConfig();
+    const custom = Array.isArray(cfg.accounts) ? [...cfg.accounts] : [];
+    const id = 'acc_' + Date.now().toString(36);
+    const acc = {
+      id,
+      name: name.trim(),
+      type: type === 'apiKey' ? 'apiKey' : 'subscription'
+    };
+    if (acc.type === 'apiKey') {
+      if (!apiKey || !apiKey.trim()) throw new Error('API 키를 입력해 주세요.');
+      acc.apiKey = apiKey.trim();
+    } else {
+      const dir = path.join(this.accountsDir, id);
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    custom.push(acc);
+    this.saveLocalConfig({ accounts: custom, activeAccountId: id });
+    return this.listAccounts();
   }
 
-  use(id) {
-    this.find(id);
-    this.save({ activeAccount: id });
-    return this.list();
+  selectAccount(id) {
+    this.saveLocalConfig({ activeAccountId: id || 'default' });
+    return this.listAccounts();
   }
 
-  // 연결 확인: `claude auth status --json` (Claude 사용량이 들지 않음)
-  check(id) {
-    const a = this.find(id);
-    if (this.mock) return Promise.resolve({ ok: true, mock: true, loggedIn: true, authMethod: 'mock' });
-    const env = buildEnv(envFor(this.root, a));
-    return new Promise((resolve) => {
-      let out = '';
-      let errOut = '';
-      let child;
-      try {
-        child = spawn(this.config.claudeBin, ['auth', 'status', '--json'], {
-          env, windowsHide: true, shell: process.platform === 'win32' && !/\.exe$/i.test(this.config.claudeBin),
-        });
-      } catch (e) {
-        return resolve({ ok: false, error: `claude 실행 실패: ${e.message}` });
-      }
-      const timer = setTimeout(() => child.kill(), 15000);
-      child.stdout.on('data', (d) => (out += d));
-      child.stderr.on('data', (d) => (errOut += d));
-      child.on('error', (e) => resolve({ ok: false, error: e.code === 'ENOENT' ? `claude 실행 파일을 찾을 수 없음(${this.config.claudeBin})` : e.message }));
-      child.on('close', () => {
-        clearTimeout(timer);
-        let s = null;
-        try { s = JSON.parse(out); } catch {}
-        if (!s) return resolve({ ok: false, error: (errOut || out).trim().slice(0, 300) || '응답 없음' });
-        resolve({
-          ok: !!s.loggedIn, loggedIn: !!s.loggedIn, authMethod: s.authMethod || null, email: s.email || null,
-          subscriptionType: s.subscriptionType || null, orgName: s.orgName || null,
-          configDir: configDirOf(this.root, a),
-        });
-      });
-    });
+  removeAccount(id) {
+    if (id === 'default') throw new Error('기본 계정은 삭제할 수 없음.');
+    const cfg = this.getConfig();
+    const custom = (cfg.accounts || []).filter((a) => a.id !== id);
+    const activeAccountId = cfg.activeAccountId === id ? 'default' : cfg.activeAccountId;
+    this.saveLocalConfig({ accounts: custom, activeAccountId });
+    return this.listAccounts();
   }
 
-  loginCommand(id) {
-    const a = this.find(id);
-    const dir = configDirOf(this.root, a);
-    const bin = this.config.claudeBin;
-    if (process.platform === 'win32') return `${dir ? `set "CLAUDE_CONFIG_DIR=${dir}" && ` : ''}"${bin}" auth login`;
-    return `${dir ? `CLAUDE_CONFIG_DIR=${shq(dir)} ` : ''}${shq(bin)} auth login`;
-  }
+  checkConnection(id) {
+    const cfg = this.getConfig();
+    const targetId = id || cfg.activeAccountId || 'default';
+    const custom = Array.isArray(cfg.accounts) ? cfg.accounts : [];
+    const acc = targetId === 'default' ? { id: 'default', type: 'subscription', isDefault: true } : custom.find((a) => a.id === targetId);
+    if (!acc) return { ok: false, message: '계정을 찾을 수 없음.' };
 
-  // 로그인 창 열기: OS 터미널을 띄워 `claude auth login`을 실행한다. 못 띄우면 명령만 돌려준다
-  openLogin(id) {
-    const a = this.find(id);
-    if (a.type === 'apikey') throw err(400, 'API 키 계정은 로그인이 필요 없음');
-    const command = this.loginCommand(id);
-    if (this.mock) return { opened: false, command, mock: true };
-    let child = null;
+    const env = { ...process.env };
+    if (acc.type === 'apiKey' && acc.apiKey) {
+      env.ANTHROPIC_API_KEY = acc.apiKey;
+    } else if (acc.type === 'subscription' && !acc.isDefault) {
+      const dir = path.join(this.accountsDir, acc.id);
+      fs.mkdirSync(dir, { recursive: true });
+      env.CLAUDE_CONFIG_DIR = dir;
+    }
+
+    const bin = cfg.claudeBin || 'claude';
     try {
-      if (process.platform === 'darwin') {
-        const script = command.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-        child = spawn('osascript', ['-e', 'tell application "Terminal" to activate', '-e', `tell application "Terminal" to do script "${script}"`], { stdio: 'ignore', detached: true });
-      } else if (process.platform === 'win32') {
-        child = spawn('cmd', ['/c', 'start', '', 'cmd', '/k', command], { stdio: 'ignore', detached: true, windowsHide: false });
-      } else {
-        child = spawn('x-terminal-emulator', ['-e', 'sh', '-c', `${command}; exec sh`], { stdio: 'ignore', detached: true });
-      }
-      child.on('error', () => {});
-      child.unref();
-    } catch {
-      return { opened: false, command };
+      const ver = execFileSync(bin, ['--version'], { env, encoding: 'utf8', timeout: 8000, windowsHide: true }).trim();
+      return { ok: true, message: `연결 확인됨 (${ver})` };
+    } catch (e) {
+      return { ok: false, message: `실행 실패: ${e.message}` };
     }
-    return { opened: true, command };
+  }
+
+  openLoginTerminal(id) {
+    const cfg = this.getConfig();
+    const targetId = id || cfg.activeAccountId || 'default';
+    const custom = Array.isArray(cfg.accounts) ? cfg.accounts : [];
+    const acc = targetId === 'default' ? { id: 'default', type: 'subscription', isDefault: true } : custom.find((a) => a.id === targetId);
+    if (!acc) throw new Error('계정을 찾을 수 없음.');
+
+    const env = { ...process.env };
+    if (acc.type === 'subscription' && !acc.isDefault) {
+      const dir = path.join(this.accountsDir, acc.id);
+      fs.mkdirSync(dir, { recursive: true });
+      env.CLAUDE_CONFIG_DIR = dir;
+    }
+
+    const bin = cfg.claudeBin || 'claude';
+    if (process.platform === 'win32') {
+      const setDir = env.CLAUDE_CONFIG_DIR ? `set "CLAUDE_CONFIG_DIR=${env.CLAUDE_CONFIG_DIR}" && ` : '';
+      spawn('cmd.exe', ['/c', 'start', 'cmd.exe', '/k', `${setDir}"${bin}"`], {
+        env,
+        detached: true,
+        stdio: 'ignore'
+      }).unref();
+    } else if (process.platform === 'darwin') {
+      const exportDir = env.CLAUDE_CONFIG_DIR ? `export CLAUDE_CONFIG_DIR='${env.CLAUDE_CONFIG_DIR}'; ` : '';
+      spawn('osascript', ['-e', `tell application "Terminal" to do script "${exportDir}${bin}"`], {
+        env,
+        detached: true,
+        stdio: 'ignore'
+      }).unref();
+    } else {
+      spawn('x-terminal-emulator', ['-e', bin], { env, detached: true, stdio: 'ignore' }).unref();
+    }
+    return { ok: true, message: '로그인 터미널 창을 열었음. 로그인 완료 후 창을 닫으면 됨.' };
   }
 }
 
-module.exports = { Accounts, accountsOf, activeOf, publicList, envFor, configDirOf };
+module.exports = { AccountManager };

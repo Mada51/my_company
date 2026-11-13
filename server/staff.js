@@ -1,205 +1,168 @@
 'use strict';
-// 직원 관리 (SPEC §3.3, 참고 저장소 v0.6.0 규칙): 자리 6개마다 재직 / 휴가 / 공석, 채용·해고·휴가, 직원 설정 값 검사.
-//  - 직원은 2~5명. 총괄·개발은 필수라 해고 불가. 총괄은 휴가도 불가.
-//  - 휴가는 받은 요청을 마치고 떠난다: 일하는 중이면 'leaving', 끝나면 'away'.
-// 재직 여부·직원 정보는 config.local.json(설정), 휴가는 state.json(state.vacation)에 둔다.
 
-const { ROLE_IDS } = require('./config');
+/**
+ * 직원(역할) 및 컬러/스프라이트 팔레트 관리 모듈 (server/staff.js)
+ * - 10가지 이름표 색상 (흰 글씨 대비 3.2 이상)
+ * - 12가지 캐릭터 스프라이트 (여 6, 남 6)
+ * - 직원 설정 수정, 채용(디자이너 등), 해고, 휴가 설정 지원
+ */
 
-const REQUIRED = new Set(['pm', 'developer']); // 해고 불가
-const NO_VACATION = new Set(['pm']);
-const MIN_STAFF = 2;
-const MAX_STAFF = 5;
-const FIXED = REQUIRED; // 예전 이름 호환
-const PALETTE = ['#D9706A', '#CF7A50', '#A8862A', '#579970', '#3A9A90', '#4F94D4', '#8A7BD6', '#B06FC4', '#D46A92', '#6F86A6'];
-const CHARACTERS = 12;
-const GENDERS = ['여', '남'];
+const STAFF_COLORS = [
+  { name: '코랄', hex: '#D9706A', contrast: 3.24 },
+  { name: '피치', hex: '#CF7A50', contrast: 3.20 },
+  { name: '머스타드', hex: '#A8862A', contrast: 3.44 },
+  { name: '세이지', hex: '#579970', contrast: 3.39 },
+  { name: '민트', hex: '#3A9A90', contrast: 3.38 },
+  { name: '스카이', hex: '#4F94D4', contrast: 3.22 },
+  { name: '라벤더', hex: '#8A7BD6', contrast: 3.57 },
+  { name: '라일락', hex: '#B06FC4', contrast: 3.55 },
+  { name: '로즈', hex: '#D46A92', contrast: 3.35 },
+  { name: '슬레이트', hex: '#6F86A6', contrast: 3.73 }
+];
 
-function err(code, message) {
-  return Object.assign(new Error(message), { code });
+const CHARACTER_SPRITES = [
+  { id: 'char_01', label: '캐릭터 1 (여·단발 오피스)', gender: '여', hair: '#3B2820', top: '#E8A850', bottom: '#364152' },
+  { id: 'char_02', label: '캐릭터 2 (여·롱헤어 라벤더)', gender: '여', hair: '#2B2233', top: '#8A7BD6', bottom: '#2F3640' },
+  { id: 'char_03', label: '캐릭터 3 (여·포니테일 세이지)', gender: '여', hair: '#5A3825', top: '#579970', bottom: '#3A423D' },
+  { id: 'char_04', label: '캐릭터 4 (여·웨이브 로즈)', gender: '여', hair: '#4A2C2A', top: '#D46A92', bottom: '#333942' },
+  { id: 'char_05', label: '캐릭터 5 (여·보브컷 민트)', gender: '여', hair: '#23272E', top: '#3A9A90', bottom: '#2E383B' },
+  { id: 'char_06', label: '캐릭터 6 (여·번헤어 피치)', gender: '여', hair: '#6A4028', top: '#CF7A50', bottom: '#3B3532' },
+  { id: 'char_07', label: '캐릭터 7 (남·깔끔 스카이)', gender: '남', hair: '#252A34', top: '#4F94D4', bottom: '#2C333E' },
+  { id: 'char_08', label: '캐릭터 8 (남·캐주얼 코랄)', gender: '남', hair: '#3E2C23', top: '#D9706A', bottom: '#343A40' },
+  { id: 'char_09', label: '캐릭터 9 (남·안경 슬레이트)', gender: '남', hair: '#1E2229', top: '#6F86A6', bottom: '#2B3038' },
+  { id: 'char_10', label: '캐릭터 10 (남·가르마 머스타드)', gender: '남', hair: '#4B3621', top: '#A8862A', bottom: '#32363B' },
+  { id: 'char_11', label: '캐릭터 11 (남·스포츠 세이지)', gender: '남', hair: '#222629', top: '#4E8C6F', bottom: '#2A3136' },
+  { id: 'char_12', label: '캐릭터 12 (남·댄디 라일락)', gender: '남', hair: '#362B38', top: '#B06FC4', bottom: '#2E2B36' }
+];
+
+const DEFAULT_STAFF = [
+  {
+    id: 'pm',
+    roleName: '총괄',
+    name: '지화자',
+    gender: '여',
+    sprite: 'char_01',
+    color: '#A8862A',
+    colorName: '머스타드',
+    habit: '차분하고 단호한 팀장. "오케이 가보자고"를 즐겨 씀.',
+    active: true,
+    vacation: false,
+    core: true
+  },
+  {
+    id: 'analyst',
+    roleName: '기획',
+    name: '나갑돌',
+    gender: '남',
+    sprite: 'char_07',
+    color: '#4F94D4',
+    colorName: '스카이',
+    habit: '꼼꼼하고 분석적임. "TMI인데"로 말을 꺼내는 버릇이 있음.',
+    active: true,
+    vacation: false,
+    core: true
+  },
+  {
+    id: 'reviewer',
+    roleName: '개발검토',
+    name: '이옥분',
+    gender: '여',
+    sprite: 'char_02',
+    color: '#8A7BD6',
+    colorName: '라벤더',
+    habit: '직설적이지만 따뜻함. 개발 분석과 코드 검토를 맡으며 "이거 레전드"라는 말을 씀.',
+    active: true,
+    vacation: false,
+    core: true
+  },
+  {
+    id: 'developer',
+    roleName: '개발',
+    name: '마금례',
+    gender: '여',
+    sprite: 'char_03',
+    color: '#579970',
+    colorName: '세이지',
+    habit: '밝고 에너지 넘침. "헐 대박", "미쳤다" 같은 감탄사를 씀.',
+    active: true,
+    vacation: false,
+    core: true
+  },
+  {
+    id: 'tester',
+    roleName: '테스트',
+    name: '임춘배',
+    gender: '남',
+    sprite: 'char_08',
+    color: '#D9706A',
+    colorName: '코랄',
+    habit: '느긋하고 의심이 많음. 엣지 케이스를 찾으며 "음... 이거 킹받는데요?"라고 함.',
+    active: true,
+    vacation: false,
+    core: true
+  }
+];
+
+const HIREABLE_TEMPLATES = {
+  designer: {
+    id: 'designer',
+    roleName: '디자인',
+    name: '한소희',
+    gender: '여',
+    sprite: 'char_04',
+    color: '#D46A92',
+    colorName: '로즈',
+    habit: '감각적이고 디테일에 강함. "핏이 딱 사는데요?"라는 표현을 씀.',
+    active: true,
+    vacation: false,
+    core: false
+  }
+};
+
+function normalizeStaffList(rawList) {
+  const base = Array.isArray(rawList) && rawList.length ? rawList : DEFAULT_STAFF;
+  return base.map((item) => {
+    const def = DEFAULT_STAFF.find((d) => d.id === item.id) || HIREABLE_TEMPLATES[item.id] || {};
+    const colorObj = STAFF_COLORS.find((c) => c.hex.toLowerCase() === String(item.color || def.color || '').toLowerCase()) || STAFF_COLORS[0];
+    return {
+      id: item.id,
+      roleName: item.roleName || def.roleName || item.id,
+      name: (item.name || def.name || item.id).trim(),
+      gender: item.gender || def.gender || '여',
+      sprite: item.sprite || def.sprite || 'char_01',
+      color: colorObj.hex,
+      colorName: colorObj.name,
+      habit: item.habit !== undefined ? item.habit : (def.habit || ''),
+      active: item.active !== undefined ? !!item.active : true,
+      vacation: !!item.vacation,
+      core: def.core !== undefined ? def.core : (item.id !== 'designer')
+    };
+  });
 }
 
-function isEmployed(config, id) {
-  const r = config.roles[id];
-  return !!(r && r.employed !== false && r.name);
-}
-
-// 'employed' | 'vacation' | 'vacant'
-function employment(config, state, id) {
-  if (!isEmployed(config, id)) return 'vacant';
-  if (state.vacation && state.vacation[id]) return 'vacation';
-  return 'employed';
-}
-
-const employedIds = (config) => ROLE_IDS.filter((id) => isEmployed(config, id));
-
-// 휴가 단계: 'leaving'(하던 일 마치는 중) | 'away'(자리 비움) | null. 예전 기록은 'away'
-function vacationState(state, id) {
-  const v = state.vacation && state.vacation[id];
-  return v ? v.state || 'away' : null;
-}
-
-// 한 직원의 이름·성별·캐릭터·색·말투 메모를 검사한다. 이름은 재직 중인 다른 직원과 겹치면 안 된다.
-function cleanProfile(config, id, p = {}, { nameRequired = false, others } = {}) {
-  const out = {};
-  if (p.name !== undefined || nameRequired) {
-    const name = String(p.name || '').trim();
-    if (!name) throw err(400, '이름을 입력할 것');
-    if (/\s|@/.test(name) || name.length > 12) throw err(400, '이름은 띄어쓰기·@ 없이 12자 이내');
-    const taken = (others || employedIds(config).filter((x) => x !== id).map((x) => config.roles[x].name));
-    if (taken.includes(name)) throw err(400, `직원 이름이 겹침: ${name}`);
-    const titles = ROLE_IDS.map((x) => config.roles[x].title);
-    if (titles.includes(name)) throw err(400, `역할 이름과 같은 이름은 쓸 수 없음: ${name}`);
-    out.name = name;
+function validateStaffUpdate(staffList) {
+  if (!Array.isArray(staffList) || !staffList.length) {
+    throw new Error('직원 목록이 비어 있음.');
   }
-  if (p.gender !== undefined) {
-    if (!GENDERS.includes(p.gender)) throw err(400, '성별은 여 또는 남');
-    out.gender = p.gender;
+  const seenNames = new Set();
+  for (const s of staffList) {
+    if (!s.name || !String(s.name).trim()) {
+      throw new Error(`${s.roleName || s.id} 직원의 이름을 입력해 주세요.`);
+    }
+    const clean = String(s.name).trim();
+    if (seenNames.has(clean)) {
+      throw new Error(`직원 이름이 겹침: "${clean}" (서로 다른 이름으로 지정해 주세요)`);
+    }
+    seenNames.add(clean);
   }
-  if (p.character !== undefined) {
-    const n = Number(p.character);
-    if (!Number.isInteger(n) || n < 0 || n >= CHARACTERS) throw err(400, `캐릭터는 0~${CHARACTERS - 1}`);
-    out.character = n;
-  }
-  if (p.color !== undefined) {
-    if (!PALETTE.includes(String(p.color).toUpperCase())) throw err(400, '이름표 색은 정해진 10색 중 하나');
-    out.color = String(p.color).toUpperCase();
-  }
-  if (p.toneMemo !== undefined) out.toneMemo = String(p.toneMemo).trim().slice(0, 300);
-  return out;
-}
-
-// 설정 화면의 직원 설정 저장: 재직 여부(employed)는 채용·해고로만 바꾼다
-function cleanRolesPatch(config, roles = {}) {
-  const out = {};
-  const names = {};
-  for (const id of employedIds(config)) names[id] = config.roles[id].name;
-  for (const [id, p] of Object.entries(roles)) {
-    if (!ROLE_IDS.includes(id)) throw err(400, `없는 역할: ${id}`);
-    if (p && p.name !== undefined && isEmployed(config, id)) names[id] = String(p.name).trim();
-  }
-  for (const [id, p] of Object.entries(roles)) {
-    const others = Object.entries(names).filter(([x]) => x !== id).map(([, n]) => n);
-    const { employed, title, ...rest } = p || {};
-    if (!isEmployed(config, id) && rest.name !== undefined) delete rest.name; // 공석 자리 이름은 채용 때 정한다
-    out[id] = cleanProfile(config, id, rest, { others });
-  }
-  return out;
-}
-
-class Staff {
-  // saveRoles(patch): config.local.json에 roles 부분을 저장하고 설정을 다시 읽는다
-  // defaults(): config.json의 역할 기본값 (해고하면 그 자리의 인물 설정을 기본값으로 되돌린다)
-  constructor({ getConfig, saveRoles, store, agents, company, defaults = () => ({}) }) {
-    this.defaults = defaults;
-    this.getConfig = getConfig;
-    this.saveRoles = saveRoles;
-    this.store = store;
-    this.agents = agents;
-    this.company = company;
-    // 휴가 가는 직원은 실행이 끝날 때마다 남은 일이 없는지 보고 떠난다
-    agents.on('event', (ev) => {
-      if (ev.type === 'run_done' && vacationState(store.state, ev.role) === 'leaving') setImmediate(() => this._depart(ev.role));
-    });
-  }
-
-  _depart(id) {
-    const v = this.store.state.vacation && this.store.state.vacation[id];
-    if (!v || v.state !== 'leaving' || this._busy(id)) return;
-    v.state = 'away';
-    v.awayAt = new Date().toISOString();
-    this.store.save();
-    this.company.msg('ceo', id, '메모', `휴가: ${this._label(id)} 하던 일을 마치고 휴가를 떠남`);
-    this.company.staffChanged(id);
-  }
-
-  get config() {
-    return this.getConfig();
-  }
-
-  status(id) {
-    return employment(this.config, this.store.state, id);
-  }
-
-  _check(id) {
-    if (!ROLE_IDS.includes(id)) throw err(404, `없는 역할: ${id}`);
-    return this.config.roles[id];
-  }
-
-  _busy(id) {
-    const running = this.company.running;
-    return this.agents.isBusy(id) || !!(running && running.role === id);
-  }
-
-  _label(id) {
-    const r = this.config.roles[id];
-    return `${r.title} ${r.name}`;
-  }
-
-  hire(id, profile = {}) {
-    const r = this._check(id);
-    if (isEmployed(this.config, id)) throw err(409, `${r.title} 자리에 이미 ${r.name}이(가) 있음`);
-    const n = employedIds(this.config).length;
-    if (n >= MAX_STAFF) throw err(409, `직원은 최대 ${MAX_STAFF}명까지 채용할 수 있음 (지금 ${n}명). 먼저 한 명을 해고할 것`);
-    const p = cleanProfile(this.config, id, profile, { nameRequired: true });
-    this.agents.forget(id);
-    delete this.store.state.inbox[id];
-    delete (this.store.state.vacation ||= {})[id];
-    this.store.save();
-    this.saveRoles({ [id]: { ...p, employed: true } });
-    this.company.msg('ceo', id, '메모', `채용: ${this._label(id)} 입사`);
-    this.company.staffChanged(id);
-    return this.agents.snapshot().find((s) => s.id === id);
-  }
-
-  fire(id) {
-    const r = this._check(id);
-    if (REQUIRED.has(id)) throw err(409, `${r.title}은(는) 필수 직원이라 해고할 수 없음`);
-    if (!isEmployed(this.config, id)) throw err(409, `${r.title} 자리는 이미 공석`);
-    if (employedIds(this.config).length <= MIN_STAFF) throw err(409, `직원은 최소 ${MIN_STAFF}명이 필요함`);
-    if (this._busy(id)) throw err(409, `${this._label(id)}은(는) 작업 중이라 해고할 수 없음`);
-    const label = this._label(id);
-    this.agents.forget(id);
-    delete this.store.state.inbox[id];
-    delete (this.store.state.vacation ||= {})[id];
-    this.company.msg('ceo', id, '메모', `해고: ${label}`); // 해고 쪽지는 해고되는 직원의 기록으로 남긴다
-    this.company.retireStaff(id);
-    const def = this.defaults()[id] || {};
-    const reset = {};
-    for (const k of ['name', 'gender', 'character', 'color', 'toneMemo']) if (def[k] !== undefined) reset[k] = def[k];
-    this.saveRoles({ [id]: { ...reset, employed: false } });
-    this.company.staffChanged(id);
-    return { ok: true };
-  }
-
-  // 휴가: 일하는 중이면 하던 일(지금 실행과 이미 받은 요청)을 마치고 떠난다. 새 요청은 받지 않는다
-  leave(id) {
-    const r = this._check(id);
-    if (NO_VACATION.has(id)) throw err(409, `${r.title}은(는) 휴가를 보낼 수 없음`);
-    const st = this.status(id);
-    if (st === 'vacant') throw err(409, `${r.title} 자리는 공석`);
-    if (st === 'vacation') throw err(409, `${this._label(id)}은(는) 이미 휴가 중`);
-    const busy = this._busy(id);
-    (this.store.state.vacation ||= {})[id] = { since: new Date().toISOString(), state: busy ? 'leaving' : 'away' };
-    this.store.save();
-    this.company.msg('ceo', id, '메모', busy ? `휴가: ${this._label(id)} 하던 일을 마치고 떠남` : `휴가: ${this._label(id)} 휴가 시작`);
-    this.company.staffChanged(id);
-    return { ok: true, state: busy ? 'leaving' : 'away' };
-  }
-
-  comeBack(id) {
-    this._check(id);
-    if (this.status(id) !== 'vacation') throw err(409, `${this._label(id)}은(는) 휴가 중이 아님`);
-    delete this.store.state.vacation[id];
-    this.store.save();
-    this.company.msg('ceo', id, '메모', `복귀: ${this._label(id)} 휴가 끝`);
-    this.company.staffChanged(id);
-    this.company.resumeAfterVacation(id);
-    return { ok: true };
-  }
+  return normalizeStaffList(staffList);
 }
 
 module.exports = {
-  Staff, employment, isEmployed, employedIds, vacationState, cleanProfile, cleanRolesPatch,
-  FIXED, REQUIRED, NO_VACATION, MIN_STAFF, MAX_STAFF, PALETTE, CHARACTERS,
+  STAFF_COLORS,
+  CHARACTER_SPRITES,
+  DEFAULT_STAFF,
+  HIREABLE_TEMPLATES,
+  normalizeStaffList,
+  validateStaffUpdate
 };

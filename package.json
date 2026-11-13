@@ -1,20 +1,17 @@
 {
-  "name": "pocket-company",
-  "version": "0.1.0",
-  "private": true,
-  "description": "역할별 Claude Code 직원들이 일하는 도트 사무실",
-  "author": "ciny",
-  "engines": {
-    "node": ">=22"
-  },
+  "name": "mada-ai-agent-company",
+  "version": "0.7.0",
+  "description": "멀티에이전트 도트 사무실 협업 시스템 (Claude Code 기반, RSI 자가 진화 엔진 탑재)",
+  "main": "server/index.js",
   "scripts": {
-    "start": "node server/launcher.js start",
-    "start:mock": "node server/launcher.js start --mock",
-    "stop": "node server/launcher.js stop",
-    "status": "node server/launcher.js status",
-    "dev": "node server/index.js",
-    "dev:mock": "node server/index.js --mock",
-    "test": "node --test tests/*.test.js",
-    "sandbox": "node tools/make-sandbox.js"
-  }
+    "start": "node server/index.js",
+    "mock": "node server/index.js --mock",
+    "bg:start": "node server/launcher.js start",
+    "bg:mock": "node server/launcher.js start --mock",
+    "bg:stop": "node server/launcher.js stop",
+    "bg:status": "node server/launcher.js status",
+    "release:check": "node tools/release-notes.js --check"
+  },
+  "author": "Mada",
+  "license": "MIT"
 }

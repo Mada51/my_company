@@ -1,400 +1,407 @@
+#!/usr/bin/env node
 'use strict';
-// 회사 서버: 정적 화면 + HTTP API + SSE(서버→화면 실시간 이벤트).
-// 실행: node server/index.js [--mock] [--port N]
 
-const fs = require('fs');
 const http = require('http');
-const os = require('os');
+const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
-const crypto = require('crypto');
-const { ROOT, ROLE_IDS, loadConfig, paths: makePaths, readJson } = require('./config');
-const { Store, today } = require('./store');
-const { ClaudeRunner, MockRunner, baseEnv } = require('./runner');
-const { Agents } = require('./agents');
+const { spawn } = require('child_process');
+const { URL } = require('url');
 const { Company } = require('./company');
-const { setupRoles } = require('./setup');
-const { saveLocal, listDirs } = require('./settings');
-const { Staff, cleanRolesPatch, PALETTE } = require('./staff');
-const { Accounts, publicList } = require('./accounts');
-const fun = require('./fun');
+const { AccountManager } = require('./accounts');
 
-// 앱 버전: package.json의 version이 원본 (릴리스 태그 v<버전>과 맞출 것)
-const APP_VERSION = (() => {
-  try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version; } catch { return '0.0.0'; }
-})();
-// 화면-서버 호환 번호: 화면 파일과 서버 파일이 같은 시점 것인지 확인용. web/app.js의 CLIENT_VERSION과 맞출 것
-const SERVER_VERSION = 6;
+const ROOT = path.resolve(__dirname, '..');
+// 앱 버전: package.json 의 version 이 원본 (릴리즈 태그 v<버전> 과 맞출 것)
+const APP_VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version || '0.0.0'; } catch { return '0.0.0'; } })();
+// 화면-서버 호환 번호: 화면 파일과 서버 파일이 같은 시점 것인지 확인용. web/app.js 의 CLIENT_VERSION 과 맞출 것
+const SERVER_VERSION = 13;
 
-const MAX_UPLOAD = 50 * 1024 * 1024;
-// 직원이 만든 HTML·SVG(디자인 시안 등)는 격리해서 연다: 스크립트·외부 요청 없이, 이 앱과 다른 출처로.
-// 그래야 시안 안의 코드가 이 앱의 API(승인·설정 등)를 부르지 못한다.
-const ISOLATE = /\.(html?|svg|xml)$/i;
-const ISOLATE_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+const isMock = process.argv.includes('--mock') || process.env.AGENT_COMPANY_MODE === 'mock';
+const company = new Company(ROOT, { mode: isMock ? 'mock' : 'live' });
+const accountManager = new AccountManager(
+  ROOT,
+  () => company.config,
+  (patch) => company.saveLocalConfig(patch)
+);
+company.accountManager = accountManager;
 
-const MIME = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
-  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
-  '.json': 'application/json; charset=utf-8', '.ico': 'image/x-icon', '.pdf': 'application/pdf',
-  '.md': 'text/markdown; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.md': 'text/plain; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.pdf': 'application/pdf'
 };
 
-function createServer({ root = ROOT, mock = false, runner } = {}) {
-  const mode = mock ? 'mock' : 'live';
-  let config = loadConfig(root);
-  const paths = makePaths(root, mode);
-  setupRoles(root, config);
-  fs.mkdirSync(paths.shared, { recursive: true });
-  const store = new Store(paths.data);
-  const accounts = new Accounts({ root, getConfig: () => config, save: (patch) => applySettings(patch), mock });
-  // MOCK_DELAY_MS: 화면 확인용으로 MOCK 직원의 단계 속도를 늦출 때 (기본 300ms)
-  runner ||= mock ? new MockRunner({ delayMs: Number(process.env.MOCK_DELAY_MS) || 300 })
-    : new ClaudeRunner({ claudeBin: config.claudeBin, envFn: () => accounts.env(), pidFile: path.join(paths.data, 'children.json') });
-  // 지난 서버가 강제로 꺼지며 남긴 직원 프로세스 정리
-  const orphans = runner.children ? runner.children.cleanup() : [];
-  if (orphans.length) store.appendEvent({ type: 'orphans_killed', list: orphans });
-  const agents = new Agents({ config, store, runner, paths, mode });
-  const company = new Company({ config, store, agents, paths, mode });
-  const staff = new Staff({
-    getConfig: () => config, saveRoles: (roles) => applySettings({ roles }), store, agents, company,
-    defaults: () => (readJson(path.join(root, 'config.json'), {}).roles || {}),
+function json(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
   });
+  res.end(body);
+}
 
-  let claudeVersion = null; // 정보 페이지용 (설정이 바뀌면 다시 확인)
-  const clients = new Set();
-  // 끊긴 화면 연결에 쓰다가 오류가 나도 서버가 멈추지 않게, 쓸 수 없는 연결은 목록에서 뺀다
-  const send = (res, data) => {
-    if (res.destroyed || res.writableEnded) return clients.delete(res);
+function readBody(req, maxBytes = 60 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        req.destroy();
+        return reject(new Error('파일 또는 요청 크기가 한도(50MB)를 초과했음.'));
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      if (!raw.trim()) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch (e) {
+        reject(new Error('잘못된 JSON 요청 형식임.'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function serveStaticFile(res, baseDir, relPath, download = false) {
+  const safePath = path.resolve(baseDir, '.' + decodeURIComponent(relPath));
+  const rel = path.relative(path.resolve(baseDir), safePath);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    return json(res, 403, { error: '접근 권한이 없음.' });
+  }
+  if (!fs.existsSync(safePath) || fs.statSync(safePath).isDirectory()) {
+    return json(res, 404, { error: '파일을 찾을 수 없음.' });
+  }
+  const ext = path.extname(safePath).toLowerCase();
+  const mime = MIME_TYPES[ext] || 'application/octet-stream';
+  const headers = {
+    'Content-Type': mime,
+    'Cache-Control': 'no-cache'
+  };
+  if (download) {
+    headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(safePath))}`;
+  }
+  res.writeHead(200, headers);
+  fs.createReadStream(safePath).pipe(res);
+}
+
+// SSE 연결 클라이언트 관리
+const sseClients = new Set();
+company.on('sse', ({ event, data }) => {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const client of sseClients) {
     try {
-      res.write(data);
+      client.write(payload);
     } catch {
-      clients.delete(res);
+      sseClients.delete(client);
     }
-  };
-  const broadcast = (ev) => {
-    const data = `data: ${JSON.stringify(ev)}\n\n`;
-    for (const res of [...clients]) send(res, data);
-  };
-  agents.on('event', broadcast);
-  company.on('event', broadcast);
-
-  // 설정 화면에서 온 직원 설정은 값 검사를 거치고 재직 여부는 바꾸지 못한다 (채용·해고로만)
-  function saveFromScreen(patch) {
-    const p = { ...patch };
-    delete p.accounts;
-    delete p.activeAccount;
-    if (p.roles) p.roles = cleanRolesPatch(config, p.roles);
-    applySettings(p);
   }
+});
 
-  // 화면용 설정: API 키는 가린다
-  function publicSettings() {
-    const { accounts: _a, ...rest } = config;
-    return { ...rest, accounts: publicList(config), palette: PALETTE, projectRootStatus: company.projectRootStatus() };
-  }
-
-  function applySettings(patch) {
-    saveLocal(root, patch);
-    config = loadConfig(root);
-    agents.setConfig(config);
-    company.setConfig(config);
-    if (runner.claudeBin !== undefined) runner.claudeBin = config.claudeBin;
-    claudeVersion = null;
-    setupRoles(root, config);
-    broadcast({ type: 'settings', at: new Date().toISOString() });
-  }
-
-  function json(res, code, body) {
-    res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify(body));
-  }
-
-  function readBody(req, limit = 1 << 20) {
-    return new Promise((resolve, reject) => {
-      let size = 0;
-      const chunks = [];
-      req.on('data', (c) => {
-        size += c.length;
-        if (size > limit) {
-          reject(Object.assign(new Error('요청이 너무 큼'), { code: 413 }));
-          req.destroy();
-        } else chunks.push(c);
-      });
-      req.on('end', () => {
-        try {
-          resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
-        } catch {
-          reject(Object.assign(new Error('JSON 형식 오류'), { code: 400 }));
-        }
-      });
-    });
-  }
-
-  // 첨부 업로드: 본문 그대로 받아 shared/uploads/<날짜>/<8자리>-<이름> 에 저장
-  function receiveUpload(req, name) {
-    return new Promise((resolve, reject) => {
-      const declared = Number(req.headers['content-length'] || 0);
-      if (declared > MAX_UPLOAD) {
-        req.resume();
-        return reject(Object.assign(new Error('파일당 50MB까지'), { code: 413 }));
+// 5초마다 사용량 갱신 브로드캐스트
+setInterval(() => {
+  if (sseClients.size > 0) {
+    const payload = `event: usage\ndata: ${JSON.stringify(company.getUsageSummary())}\n\n`;
+    for (const client of sseClients) {
+      try {
+        client.write(payload);
+      } catch {
+        sseClients.delete(client);
       }
-      const safe = path.basename(String(name || 'file')).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 120) || 'file';
-      const dir = company.uploadsDir();
-      fs.mkdirSync(dir, { recursive: true });
-      const file = path.join(dir, `${crypto.randomBytes(4).toString('hex')}-${safe}`);
-      const out = fs.createWriteStream(file);
-      let size = 0;
-      let failed = false;
-      req.on('data', (c) => {
-        size += c.length;
-        if (size > MAX_UPLOAD && !failed) {
-          failed = true;
-          out.destroy();
-          fs.rmSync(file, { force: true });
-          req.destroy();
-          reject(Object.assign(new Error('파일당 50MB까지'), { code: 413 }));
-        }
-      });
-      req.pipe(out);
-      out.on('finish', () => {
-        if (failed) return;
-        const rel = path.relative(paths.shared, file).split(path.sep).join('/');
-        resolve({ name: safe, rel, size, url: `/api/file?path=${encodeURIComponent(rel)}` });
-      });
-      out.on('error', (e) => !failed && reject(e));
-    });
+    }
   }
+}, 5000).unref();
 
-  function serveFile(res, file, { download = false } = {}) {
-    fs.stat(file, (err, st) => {
-      if (err || !st.isFile()) return json(res, 404, { error: 'not found' });
-      const name = path.basename(file).replace(/^[0-9a-f]{8}-/, '');
+const server = http.createServer(async (req, res) => {
+  try {
+    const u = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    const p = u.pathname;
+
+    // 1. SSE 스트림
+    if (p === '/api/events' && req.method === 'GET') {
       res.writeHead(200, {
-        'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
-        'Content-Length': st.size,
-        'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(name)}`,
-        'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
-        ...(ISOLATE.test(file) ? { 'Content-Security-Policy': ISOLATE_CSP } : {}),
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive'
       });
-      fs.createReadStream(file).pipe(res);
-    });
-  }
-
-  function serveStatic(req, res, p) {
-    const rel = p === '/' ? 'index.html' : decodeURIComponent(p).replace(/^\/+/, '');
-    const file = path.resolve(paths.web, rel);
-    if (!file.startsWith(paths.web + path.sep)) return json(res, 403, { error: 'forbidden' });
-    fs.readFile(file, (err, data) => {
-      if (err) return json(res, 404, { error: 'not found' });
-      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
-      res.end(data);
-    });
-  }
-
-  const routes = [];
-  const route = (method, re, fn) => routes.push({ method, re, fn });
-
-  route('GET', /^\/api\/health$/, () => ({ ok: true, mode, pid: process.pid, app: APP_VERSION, version: SERVER_VERSION }));
-  route('GET', /^\/api\/version$/, () => ({ version: SERVER_VERSION, app: APP_VERSION }));
-  route('GET', /^\/api\/state$/, () => ({
-    mode, app: APP_VERSION, version: SERVER_VERSION, companyName: config.companyName, ceoName: config.ceoName,
-    funLLM: config.funLLM !== false, ui: config.ui || {}, dailyLimit: config.dailyLimit || {}, maxContextK: config.maxContextK || 150, account: (publicList(config).find((a) => a.active) || {}).name || null,
-    staff: agents.snapshot(), formerStaff: company.formerStaff(), usageToday: store.state.usage[today()] || null,
-    messages: store.state.messages.slice(-200), ...company.snapshot(),
-  }));
-
-  // 사무실 놀이: AI 대사, 복사기 최근 파일, 직원별 활동 기록
-  route('POST', /^\/api\/fun$/, async (req) => {
-    const body = await readBody(req);
-    if (config.funLLM === false || company.overBudget()) return { lines: null, off: true };
-    const role = (id) => ({ id, ...config.roles[id] });
-    if (body.kind === 'book' && ROLE_IDS.includes(body.role)) {
-      const res = await agents.oneShot(fun.bookPrompt(role(body.role)), { mockReply: () => '(MOCK) 이번 주엔 「아몬드」 어때요?' });
-      const text = (res.text || '').trim().split('\n')[0].replace(/^["“]|["”]$/g, '').slice(0, 60);
-      return { lines: res.ok && text ? [{ role: body.role, text }] : null, model: res.model };
+      res.write(`event: hello\ndata: ${JSON.stringify({ version: SERVER_VERSION, app: APP_VERSION, mode: company.mode })}\n\n`);
+      res.write(`event: state\ndata: ${JSON.stringify(company.getSnapshot())}\n\n`);
+      sseClients.add(res);
+      req.on('close', () => sseClients.delete(res));
+      return;
     }
-    if (body.kind === 'smalltalk' && Array.isArray(body.roles) && body.roles.length === 2 && body.roles.every((r) => ROLE_IDS.includes(r))) {
-      const [a, b] = body.roles.map(role);
-      const { topic, prompt } = fun.smalltalkPrompt(a, b);
-      const res = await agents.oneShot(prompt, {
-        mockReply: () => Array.from({ length: 6 }, (_, i) => `${(i % 2 ? b : a).name}: (MOCK) ${topic} 얘기 ${i + 1}`).join('\n'),
+
+    // 2. 버전 및 상태 조회
+    if (p === '/api/version') return json(res, 200, { version: SERVER_VERSION, app: APP_VERSION, mode: company.mode, os: process.platform, node: process.version });
+    if (p === '/api/state' && req.method === 'GET') return json(res, 200, { version: SERVER_VERSION, app: APP_VERSION, ...company.getSnapshot() });
+    if (p === '/api/usage' && req.method === 'GET') return json(res, 200, company.getUsageSummary());
+
+    // 3. 사내 메신저 필터 조회
+    if (p === '/api/messages' && req.method === 'GET') {
+      const date = u.searchParams.get('date') || '';
+      const scope = u.searchParams.get('scope') || 'all';
+      const tagsRaw = u.searchParams.get('tags') || '';
+      const tags = tagsRaw ? tagsRaw.split(',').filter(Boolean) : [];
+      return json(res, 200, {
+        messages: company.queryMessages({ date, scope, tags }),
+        availableDates: company.getAvailableDates()
       });
-      return { lines: res.ok ? fun.parseSmalltalk(res.text, a, b) : null, topic, model: res.model };
     }
-    throw Object.assign(new Error('kind 또는 roles 형식 오류'), { code: 400 });
-  });
-  route('GET', /^\/api\/recent-files$/, () => ({ files: fun.recentFiles(paths.shared) }));
-  route('GET', /^\/api\/agents\/([a-z]+)\/activity$/, (req, url, res, [id]) => {
-    if (!ROLE_IDS.includes(id)) throw Object.assign(new Error(`없는 역할: ${id}`), { code: 404 });
-    const types = new Set(['activity', 'run_done', 'guard_block', 'memory_reset', 'note_error', 'session_reset']);
-    return store.recentEvents((e) => e.role === id && types.has(e.type), Number(url.searchParams.get('limit')) || 100);
-  });
 
-  // 채팅 지시
-  route('POST', /^\/api\/chat$/, async (req) => company.chat(await readBody(req)));
-  route('POST', /^\/api\/upload$/, (req, url) => receiveUpload(req, url.searchParams.get('name')));
-  route('GET', /^\/api\/file$/, (req, url, res) => {
-    const file = path.resolve(paths.shared, url.searchParams.get('path') || '');
-    if (!file.startsWith(paths.shared + path.sep)) return json(res, 403, { error: 'forbidden' });
-    serveFile(res, file, { download: url.searchParams.get('download') === '1' });
-    return undefined;
-  });
-  route('GET', /^\/api\/messages$/, (req, url) => company.messages({
-    date: url.searchParams.get('date') || undefined,
-    scope: url.searchParams.get('scope') || 'all',
-    tags: (url.searchParams.get('tags') || '').split(',').filter(Boolean),
-  }));
-
-  // 프로젝트
-  route('GET', /^\/api\/projects$/, () => ({ projects: store.state.projects, activeProjectId: store.state.activeProjectId }));
-  route('POST', /^\/api\/projects$/, async (req) => company.createProject(await readBody(req)));
-  route('PUT', /^\/api\/projects\/(P-\d+)$/, async (req, url, res, [id]) => company.updateProject(id, await readBody(req)));
-  route('DELETE', /^\/api\/projects\/(P-\d+)$/, (req, url, res, [id]) => company.deleteProject(id));
-  route('GET', /^\/api\/projects\/(P-\d+)\/files$/, (req, url, res, [id]) => company.projectFiles(id));
-  route('GET', /^\/api\/projects\/(P-\d+)\/open-tasks$/, (req, url, res, [id]) => ({ count: company.openTaskCount(id) }));
-  route('POST', /^\/api\/projects\/(P-\d+)\/select$/, (req, url, res, [id]) => company.selectProject(id));
-
-  // 업무
-  route('GET', /^\/api\/tasks$/, () => store.state.tasks.map((t) => company.taskSummary(t)));
-  route('GET', /^\/api\/tasks\/(T-\d+)$/, (req, url, res, [id]) => company.taskDetail(id));
-  route('POST', /^\/api\/tasks\/(T-\d+)\/approve$/, async (req, url, res, [id]) => company.approve(id, (await readBody(req)).comment));
-  route('POST', /^\/api\/tasks\/(T-\d+)\/reject$/, async (req, url, res, [id]) => company.reject(id, (await readBody(req)).reason));
-  route('POST', /^\/api\/tasks\/(T-\d+)\/resume$/, (req, url, res, [id]) => company.resume(id));
-  route('POST', /^\/api\/tasks\/(T-\d+)\/complete$/, (req, url, res, [id]) => company.complete(id));
-  route('POST', /^\/api\/tasks\/(T-\d+)\/cancel$/, (req, url, res, [id]) => company.cancel(id));
-  route('POST', /^\/api\/tasks\/(T-\d+)\/report-seen$/, (req, url, res, [id]) => company.markReportSeen(id));
-  route('POST', /^\/api\/tasks\/(T-\d+)\/undo$/, (req, url, res, [id]) => company.undoChanges(id));
-  route('GET', /^\/api\/tasks\/(T-\d+)\/replay$/, (req, url, res, [id]) => company.replay(id));
-
-  // 직원 (검증용 직접 지시 포함)
-  route('POST', /^\/api\/agents\/([a-z]+)\/(ask|stop|reset-memory)$/, async (req, url, res, [id, action]) => {
-    if (!ROLE_IDS.includes(id)) throw Object.assign(new Error(`없는 역할: ${id}`), { code: 404 });
-    if (action === 'stop') return { stopped: agents.stop(id) };
-    if (action === 'reset-memory') {
-      if (!agents.resetMemory(id)) throw Object.assign(new Error('작업 중이라 초기화할 수 없음'), { code: 409 });
-      return { ok: true };
+    // 4. 채팅/업무 지시/빠른 작업/사적 대화
+    if (p === '/api/chat' && req.method === 'POST') {
+      const body = await readBody(req);
+      const out = company.handleChat(body);
+      return json(res, 200, out);
     }
-    const body = await readBody(req);
-    if (!body.text) throw Object.assign(new Error('text 필요'), { code: 400 });
-    if (agents.isBusy(id)) throw Object.assign(new Error(`${id} 는 이미 작업 중`), { code: 409 });
-    return agents.ask(id, body.text, { chat: !!body.chat, quick: !!body.quick, refPath: body.refPath, sessionKey: 'direct' });
-  });
-  route('POST', /^\/api\/memory\/reset-all$/, () => agents.resetAllMemory());
 
-  // 직원 관리: 채용·해고·휴가 (SPEC §3.3)
-  route('POST', /^\/api\/staff\/([a-z]+)\/(hire|fire|vacation|return)$/, async (req, url, res, [id, action]) => {
-    if (action === 'hire') return staff.hire(id, await readBody(req));
-    if (action === 'fire') return staff.fire(id);
-    if (action === 'vacation') return staff.leave(id);
-    return staff.comeBack(id);
-  });
-
-  // AI 계정 (SPEC §11.4)
-  route('GET', /^\/api\/accounts$/, () => accounts.list());
-  route('POST', /^\/api\/accounts$/, async (req) => accounts.add(await readBody(req)));
-  route('DELETE', /^\/api\/accounts\/([\w-]+)$/, (req, url, res, [id]) => accounts.remove(id));
-  route('POST', /^\/api\/accounts\/([\w-]+)\/(use|check|login)$/, (req, url, res, [id, action]) => {
-    if (action === 'use') return accounts.use(id);
-    if (action === 'check') return accounts.check(id);
-    return accounts.openLogin(id);
-  });
-
-  // 정보 페이지
-  route('GET', /^\/api\/info$/, () => {
-    if (claudeVersion === null && !mock) {
-      const r = spawnSync(config.claudeBin, ['--version'], { encoding: 'utf8', timeout: 8000, env: baseEnv(), shell: process.platform === 'win32' });
-      claudeVersion = r.status === 0 ? r.stdout.trim() : '';
+    // 5. 승인 및 반려
+    if (p === '/api/approve' && req.method === 'POST') {
+      const body = await readBody(req);
+      return json(res, 200, company.approveTask(body.taskId, body.comment));
     }
-    return {
-      product: '포켓 컴퍼니 (Pocket Company)', app: APP_VERSION, version: SERVER_VERSION, mode, maker: 'ciny',
-      os: `${os.type()} ${os.release()} (${process.platform}/${process.arch})`, node: process.version,
-      claude: mock ? '(MOCK 모드)' : claudeVersion || '확인 실패',
-    };
-  });
+    if (p === '/api/reject' && req.method === 'POST') {
+      const body = await readBody(req);
+      return json(res, 200, company.rejectTask(body.taskId, body.reason));
+    }
 
-  // 설정 (설정 창 6페이지, 페이지마다 저장)
-  route('GET', /^\/api\/settings$/, () => publicSettings());
-  route('PUT', /^\/api\/settings$/, async (req) => {
-    saveFromScreen(await readBody(req));
-    return publicSettings();
-  });
-  route('GET', /^\/api\/fs\/list$/, (req, url) => listDirs(url.searchParams.get('path') || config.projectRoot || ''));
-  route('POST', /^\/api\/reset$/, async (req) => company.resetData(await readBody(req)));
+    // 6. 전체 작업 중단
+    if (p === '/api/stop' && req.method === 'POST') {
+      return json(res, 200, company.stopAllWork('대표님 수동 중지'));
+    }
 
-  route('POST', /^\/api\/shutdown$/, (req, url, res) => {
-    json(res, 200, { ok: true });
-    shutdown();
-    return undefined;
-  });
+    // 7. 오브젝트 상호작용
+    if (p === '/api/interact' && req.method === 'POST') {
+      const body = await readBody(req);
+      return json(res, 200, company.triggerObjectInteraction(body));
+    }
 
-  const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://localhost');
-    const p = url.pathname;
-    try {
-      if (req.method === 'GET' && p === '/api/events') {
-        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
-        res.write(`data: ${JSON.stringify({ type: 'hello', mode, version: SERVER_VERSION, app: APP_VERSION })}\n\n`);
-        clients.add(res);
-        const ping = setInterval(() => send(res, ': ping\n\n'), 15000);
-        const drop = () => {
-          clearInterval(ping);
-          clients.delete(res);
-        };
-        req.on('close', drop);
-        res.on('close', drop);
-        res.on('error', drop);
-        return;
+    // 8. 설정 저장 및 조회
+    if (p === '/api/settings' && req.method === 'POST') {
+      const body = await readBody(req);
+      company.saveLocalConfig(body);
+      return json(res, 200, { ok: true, config: company.getPublicConfig() });
+    }
+
+    // 9. 직원 설정 저장 / 채용 / 해고 / 휴가
+    if (p === '/api/staff' && req.method === 'POST') {
+      const body = await readBody(req);
+      const updated = company.updateStaffSettings(body.staff);
+      return json(res, 200, { ok: true, staff: updated });
+    }
+
+    // 10. 프로젝트 경로 확인 및 claude 실행 파일 확인
+    if (p === '/api/check-path' && req.method === 'POST') {
+      const body = await readBody(req);
+      const target = String(body.path || '').trim();
+      if (!target) return json(res, 200, { ok: false, message: '경로가 비어 있음 (shared/에만 작성됨)' });
+      try {
+        const resolved = path.resolve(target);
+        if (!fs.existsSync(resolved)) {
+          return json(res, 200, { ok: false, message: `경로가 존재하지 않음: ${resolved}` });
+        }
+        const stat = fs.statSync(resolved);
+        if (!stat.isDirectory()) {
+          return json(res, 200, { ok: true, isFile: true, path: resolved, entries: [] });
+        }
+        const entries = fs.readdirSync(resolved, { withFileTypes: true }).slice(0, 30).map((d) => ({
+          name: d.name,
+          isDir: d.isDirectory()
+        }));
+        return json(res, 200, { ok: true, path: resolved, entries });
+      } catch (e) {
+        return json(res, 200, { ok: false, message: e.message });
       }
-      for (const r of routes) {
-        if (r.method !== req.method) continue;
-        const m = p.match(r.re);
-        if (!m) continue;
-        const out = await r.fn(req, url, res, m.slice(1));
-        if (out !== undefined) json(res, 200, out);
-        return;
-      }
-      if (req.method === 'GET' && !p.startsWith('/api/')) return serveStatic(req, res, p);
-      return json(res, 404, { error: 'not found' });
-    } catch (e) {
-      const code = e.code >= 400 && e.code < 600 ? e.code : 500;
-      if (!res.headersSent) json(res, code, { error: e.message, ...(e.needsSetup ? { needsSetup: true } : {}) });
     }
-  });
 
-  let closing = false;
-  function shutdown() {
-    if (closing) return;
-    closing = true;
-    agents.stopAll();
-    for (const c of clients) {
-      try { c.end(); } catch {}
+    // 11. 기억 초기화 & 히스토리 전체 초기화
+    if (p === '/api/reset-memory' && req.method === 'POST') {
+      const body = await readBody(req);
+      return json(res, 200, { ok: true, ...company.resetMemory(body.roleId || null) });
     }
-    server.close();
-    try { fs.unlinkSync(path.join(root, 'logs', 'server.json')); } catch {}
-    setTimeout(() => process.exit(0), 500).unref();
+    if (p === '/api/reset-data' && req.method === 'POST') {
+      const body = await readBody(req);
+      return json(res, 200, company.resetData(body));
+    }
+
+    // 12. Claude 다중 계정 관리
+    if (p === '/api/accounts' && req.method === 'GET') {
+      return json(res, 200, { accounts: accountManager.listAccounts() });
+    }
+    if (p === '/api/accounts' && req.method === 'POST') {
+      const body = await readBody(req);
+      const act = body.action;
+      if (act === 'add') return json(res, 200, { ok: true, accounts: accountManager.addAccount(body) });
+      if (act === 'select') return json(res, 200, { ok: true, accounts: accountManager.selectAccount(body.id) });
+      if (act === 'remove') return json(res, 200, { ok: true, accounts: accountManager.removeAccount(body.id) });
+      if (act === 'check') return json(res, 200, accountManager.checkConnection(body.id));
+      if (act === 'login') return json(res, 200, accountManager.openLoginTerminal(body.id));
+      return json(res, 400, { error: '알 수 없는 계정 작업임.' });
+    }
+
+    // 13. 프로젝트 관리 (전환, 추가, 수정, 삭제)
+    if (p === '/api/projects' && req.method === 'POST') {
+      const body = await readBody(req);
+      const act = body.action;
+      if (act === 'create') {
+        const proj = company._createProject({ name: body.name, refPath: body.refPath });
+        return json(res, 200, { ok: true, project: proj, state: company.getSnapshot() });
+      }
+      if (act === 'select') {
+        const proj = company.selectProject(body.id);
+        return json(res, 200, { ok: true, project: proj, state: company.getSnapshot() });
+      }
+      if (act === 'update') {
+        const proj = company.updateProject(body.id, { name: body.name, refPath: body.refPath });
+        return json(res, 200, { ok: true, project: proj, state: company.getSnapshot() });
+      }
+      if (act === 'delete') {
+        const resDel = company.deleteProject(body.id);
+        return json(res, 200, { ok: true, ...resDel, state: company.getSnapshot() });
+      }
+      return json(res, 400, { error: '알 수 없는 프로젝트 작업임.' });
+    }
+
+    // 14. 채팅 파일 첨부 업로드 (한 번에 최대 10개, 파일당 최대 50MB)
+    if (p === '/api/upload' && req.method === 'POST') {
+      const body = await readBody(req, 520 * 1024 * 1024);
+      const items = Array.isArray(body.files) ? body.files : [];
+      if (items.length === 0) return json(res, 400, { error: '업로드할 파일이 없음.' });
+      if (items.length > 10) return json(res, 400, { error: '한 번에 최대 10개까지만 첨부할 수 있음.' });
+
+      const dateFolder = company._todayKey();
+      const targetDir = path.join(ROOT, 'shared', 'uploads', dateFolder);
+      fs.mkdirSync(targetDir, { recursive: true });
+
+      const saved = [];
+      for (const item of items) {
+        const origName = path.basename(String(item.name || 'file.bin')).replace(/[<>:"/\\|?*\x00-\x1F]/g, '_');
+        const b64 = String(item.data || '').replace(/^data:[^;]+;base64,/, '');
+        const buf = Buffer.from(b64, 'base64');
+        if (buf.length > 50 * 1024 * 1024) {
+          throw new Error(`파일 크기 초과 (최대 50MB): ${origName}`);
+        }
+        const uniqueName = `${Date.now().toString(36)}_${origName}`;
+        const absPath = path.join(targetDir, uniqueName);
+        fs.writeFileSync(absPath, buf);
+        const relPath = `shared/uploads/${dateFolder}/${uniqueName}`;
+        saved.push({
+          name: origName,
+          size: buf.length,
+          path: relPath,
+          url: `/${relPath}`
+        });
+      }
+      return json(res, 200, { ok: true, files: saved });
+    }
+
+    // 15. RSI (재귀적 자가 개선 / 자가 개발 모드) 제어 API
+    if (p === '/api/rsi' && req.method === 'GET') {
+      return json(res, 200, company.rsi.getPublicState());
+    }
+    if (p === '/api/rsi/config' && req.method === 'POST') {
+      const body = await readBody(req);
+      return json(res, 200, { ok: true, rsi: company.rsi.updateConfig(body) });
+    }
+    if (p === '/api/rsi/start' && req.method === 'POST') {
+      const body = await readBody(req);
+      return json(res, 200, { ok: true, rsi: company.rsi.startLoop(body) });
+    }
+    if (p === '/api/rsi/once' && req.method === 'POST') {
+      const body = await readBody(req);
+      const rsi = await company.rsi.runSingleCycle(body);
+      return json(res, 200, { ok: true, rsi });
+    }
+    if (p === '/api/rsi/stop' && req.method === 'POST') {
+      const out = company.rsi.stopLoop('대표님 수동 중지');
+      return json(res, 200, out);
+    }
+    if (p === '/api/rsi/approve' && req.method === 'POST') {
+      const body = await readBody(req);
+      const rsi = await company.rsi.approveCurrentCycle(body.comment || '');
+      return json(res, 200, { ok: true, rsi });
+    }
+    if (p === '/api/rsi/reject' && req.method === 'POST') {
+      const body = await readBody(req);
+      const rsi = company.rsi.rejectCurrentCycle(body.reason || '');
+      return json(res, 200, { ok: true, rsi });
+    }
+    if (p === '/api/rsi/rollback' && req.method === 'POST') {
+      const body = await readBody(req);
+      if (!body.cycleId) return json(res, 400, { error: '롤백할 세대 ID(cycleId)가 필요함.' });
+      const out = company.rsi.rollbackSnapshot(body.cycleId, body.reason || '대표님 수동 롤백');
+      return json(res, 200, { ...out, rsi: company.rsi.getPublicState() });
+    }
+    if (p === '/api/rsi/restart' && req.method === 'POST') {
+      json(res, 200, { ok: true, message: '서버 핫 재시작을 수행합니다.' });
+      setTimeout(() => {
+        const isSupervised = process.env.MADA_SUPERVISED === '1';
+        try {
+          for (const c of sseClients) {
+            try { c.end(); } catch {}
+          }
+          sseClients.clear();
+          server.close(() => {
+            if (isSupervised) {
+              process.exit(75);
+            }
+            const args = [path.join(ROOT, 'server', 'index.js')];
+            if (company.mode === 'mock') args.push('--mock');
+            const child = spawn(process.execPath, args, {
+              cwd: ROOT,
+              detached: true,
+              stdio: 'ignore',
+              windowsHide: true,
+              env: { ...process.env, AGENT_COMPANY_MODE: company.mode }
+            });
+            child.unref();
+            process.exit(0);
+          });
+          setTimeout(() => process.exit(isSupervised ? 75 : 0), 1200).unref();
+        } catch {
+          process.exit(isSupervised ? 75 : 0);
+        }
+      }, 150);
+      return;
+    }
+
+    // 16. 정적 파일 제공 (/assets/*, /shared/*, /web/*)
+    if (p === '/favicon.ico' || p === '/logo.svg') {
+      return serveStaticFile(res, path.join(ROOT, 'web'), '/logo.svg');
+    }
+    if (p.startsWith('/assets/')) {
+      return serveStaticFile(res, path.join(ROOT, 'assets'), p.slice('/assets'.length));
+    }
+    if (p.startsWith('/shared/')) {
+      const download = u.searchParams.get('download') === '1';
+      return serveStaticFile(res, path.join(ROOT, 'shared'), p.slice('/shared'.length), download);
+    }
+
+    const webPath = p === '/' ? '/index.html' : p;
+    return serveStaticFile(res, path.join(ROOT, 'web'), webPath);
+  } catch (err) {
+    return json(res, 400, { error: err.message || '요청 처리 중 오류가 발생했음.' });
   }
+});
 
-  return { server, agents, company, staff, accounts, store, clients, get config() { return config; }, mode, shutdown, paths };
-}
-
-if (require.main === module) {
-  const mock = process.argv.includes('--mock');
-  const pi = process.argv.indexOf('--port');
-  const app = createServer({ mock });
-  const port = pi !== -1 ? Number(process.argv[pi + 1]) : app.config.port;
-  app.server.on('error', (e) => {
-    console.error(e.code === 'EADDRINUSE' ? `포트 ${port} 사용 중. stop 후 다시 실행할 것.` : e.message);
-    process.exit(1);
-  });
-  app.server.listen(port, '127.0.0.1', () => {
-    fs.mkdirSync(path.join(ROOT, 'logs'), { recursive: true });
-    fs.writeFileSync(path.join(ROOT, 'logs', 'server.json'), JSON.stringify({ pid: process.pid, port, mode: app.mode }));
-    console.log(`[${new Date().toISOString()}] ${app.config.companyName} v${APP_VERSION} (${app.mode}) http://localhost:${port}`);
-  });
-  process.on('SIGTERM', app.shutdown);
-  process.on('SIGINT', app.shutdown);
-}
-
-module.exports = { createServer, APP_VERSION, SERVER_VERSION };
+const PORT = Number(company.config.port || 7777);
+server.listen(PORT, () => {
+  const msg = `[Mada AI Agent Company v${APP_VERSION}] ${company.mode.toUpperCase()} 서버 시작됨: http://localhost:${PORT} (호환 번호: ${SERVER_VERSION})`;
+  console.log(msg);
+  try {
+    fs.writeFileSync(path.join(ROOT, '.server.pid'), String(process.pid), 'utf8');
+    fs.appendFileSync(path.join(ROOT, '.server.log'), msg + '\n', 'utf8');
+  } catch {}
+});
