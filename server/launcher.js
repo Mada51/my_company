@@ -9,9 +9,34 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const http = require('http');
 const { spawn, execSync } = require('child_process');
+
+// macOS(Apple Silicon/Intel) 및 Linux에서 Finder/GUI 실행 시 Homebrew, NVM, ~/.local/bin 경로 자동 보강
+if (process.platform !== 'win32') {
+  const home = os.homedir();
+  const extra = [
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.npm-global', 'bin'),
+    path.join(home, '.volta', 'bin')
+  ];
+  try {
+    const nvmDir = path.join(home, '.nvm', 'versions', 'node');
+    if (fs.existsSync(nvmDir)) {
+      const vers = fs.readdirSync(nvmDir).sort();
+      if (vers.length) extra.unshift(path.join(nvmDir, vers[vers.length - 1], 'bin'));
+    }
+  } catch {}
+  const cur = (process.env.PATH || '').split(':');
+  for (const p of extra) {
+    if (p && !cur.includes(p) && fs.existsSync(p)) cur.unshift(p);
+  }
+  process.env.PATH = cur.filter(Boolean).join(':');
+}
 
 const ROOT = path.resolve(__dirname, '..');
 const PID_FILE = path.join(ROOT, '.server.pid');
@@ -76,7 +101,8 @@ function stopExistingOnPort(port) {
       }
       for (const p of pids) killPidTree(p);
     } else {
-      const out = execSync(`lsof -ti tcp:${port}`, { encoding: 'utf8' });
+      // macOS / Linux: LISTEN 상태인 서버 프로세스만 정확히 종료 (접속 중인 브라우저 보호)
+      const out = execSync(`lsof -nP -iTCP:${port} -sTCP:LISTEN -t`, { encoding: 'utf8' });
       for (const line of out.split(/\r?\n/)) {
         const p = Number(line.trim());
         if (p && p !== process.pid) killPidTree(p);

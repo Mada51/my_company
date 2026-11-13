@@ -10,6 +10,9 @@
     "bg:mock": "node server/launcher.js start --mock",
     "bg:stop": "node server/launcher.js stop",
     "bg:status": "node server/launcher.js status",
+    "mac:setup": "sh setup-mac.sh",
+    "sync:save": "node tools/sync.js save",
+    "sync:load": "node tools/sync.js load",
     "release:check": "node tools/release-notes.js --check"
   },
   "author": "Mada",

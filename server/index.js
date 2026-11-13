@@ -3,9 +3,34 @@
 
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { URL } = require('url');
+
+// macOS / Linux 환경에서 Homebrew, NVM, ~/.local/bin (claude CLI 기본 설치 위치) PATH 자동 보강
+if (process.platform !== 'win32') {
+  const home = os.homedir();
+  const extra = [
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.npm-global', 'bin'),
+    path.join(home, '.volta', 'bin')
+  ];
+  try {
+    const nvmDir = path.join(home, '.nvm', 'versions', 'node');
+    if (fs.existsSync(nvmDir)) {
+      const vers = fs.readdirSync(nvmDir).sort();
+      if (vers.length) extra.unshift(path.join(nvmDir, vers[vers.length - 1], 'bin'));
+    }
+  } catch {}
+  const cur = (process.env.PATH || '').split(':');
+  for (const p of extra) {
+    if (p && !cur.includes(p) && fs.existsSync(p)) cur.unshift(p);
+  }
+  process.env.PATH = cur.filter(Boolean).join(':');
+}
 const { Company } = require('./company');
 const { AccountManager } = require('./accounts');
 

@@ -14,12 +14,26 @@ Claude Code 헤드리스 프로세스를 역할별 직원으로 구동하고, �
 - **서버 종료**: `stop.bat` 더블클릭
 - 접속 주소: `http://localhost:7777`
 
-### macOS / Linux
-```bash
-sh start-mock.sh   # MOCK 모드 시작
-sh start.sh        # 실제 Claude 모드 시작
-sh stop.sh         # 서버 및 하위 프로세스 종료
-```
+### macOS (맥북) / Linux
+- **최초 1회 자동 세팅 (맥북 추천)**:
+  ```bash
+  git clone https://github.com/Mada51/my_company.git
+  cd my_company
+  sh setup-mac.sh
+  ```
+- **평소 실행 / 종료 (Finder 더블클릭 또는 터미널)**:
+  - Finder에서 `start-mac.command` 더블클릭 (종료는 `stop-mac.command` 더블클릭)
+  - 또는 터미널 명령:
+    ```bash
+    ./start.sh        # 실제 Claude 모드 시작
+    ./start-mock.sh   # MOCK 모드 시작
+    ./stop.sh         # 서버 및 하위 프로세스 종료
+    ```
+- **Windows PC ↔ 맥북 ↔ GCP VM 작업 이어하기 동기화**:
+  ```bash
+  npm run sync:save   # 작업 마친 기기에서 GitHub로 변경분 저장·업로드
+  npm run sync:load   # 이어서 작업할 기기에서 최신 변경분 받기 + 서버 자동 갱신
+  ```
 
 > `start.bat` / `start-mock.bat` 실행 시 이미 7777 포트를 쓰고 있는 이전 서버가 있으면 자동으로 먼저 끄고 새로 띄웁니다.
 

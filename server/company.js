@@ -1633,7 +1633,7 @@ class Company extends EventEmitter {
       COMPANY_ROOT: this.rootDir
     };
 
-    await new Promise((resolve, reject) => {
+    const runState = await new Promise((resolve, reject) => {
       let child;
       try {
         child = spawn(bin, args, {
@@ -1702,15 +1702,27 @@ class Company extends EventEmitter {
 
       child.on('close', (code) => {
         if (this.runtime.procs[roleId] && this.runtime.procs[roleId].interruptedByUrgent) {
-          return resolve();
+          return resolve('INTERRUPTED');
         }
         if (code !== 0 && !finalResultText) {
+          // 기기 전환(Windows <-> MacBook) 등으로 이전 세션 ID가 현재 PC에 없을 때 자동 새 세션 복구
+          if (args.includes('--resume') && !job._retriedWithoutResume) {
+            if (job.casual) delete this.state.sessions.chat[roleId];
+            else delete this.state.sessions.work[workSessionKey];
+            this._saveState();
+            return resolve('RETRY_FRESH');
+          }
           return reject(new Error(stderrText.trim() || `종료 코드 ${code}`));
         }
         this._handleLiveOutput(roleId, job, finalResultText || '작업 완료');
-        resolve();
+        resolve('DONE');
       });
     });
+
+    if (runState === 'RETRY_FRESH') {
+      job._retriedWithoutResume = true;
+      return this._executeLiveJob(roleId, job);
+    }
   }
 
   // RSI (자가 개발 모드) 전용 MOCK 스텝 실행기
