@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .seq-label {
+      font-size: 12px;
+      paint-order: stroke;
+      stroke: var(--card);
+      stroke-width: 4px;
+      stroke-linejoin: round;
+    }
+    .actor-box { transition: stroke 120ms ease, fill 120ms ease; }
+    .row-hit { cursor: pointer; }
+    .row-hit:hover { fill: var(--primary); fill-opacity: 0.05; }
+  </style>
+</head>
+<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0">
+  <div class="py-2 space-y-2 select-none">
+    <!-- 상단 시나리오 탭 + 단계 재생 컨트롤 -->
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)]">
+      <div class="flex flex-wrap items-center gap-1" id="tabs">
+        <button data-sc="task" class="sc-btn px-2.5 py-1 rounded text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">1. 일반 업무 협업</button>
+        <button data-sc="cli" class="sc-btn px-2.5 py-1 rounded text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] hover:opacity-90">2. CLI &amp; 보안 가드</button>
+        <button data-sc="modes" class="sc-btn px-2.5 py-1 rounded text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] hover:opacity-90">3. 빠른작업·잡담·긴급</button>
+        <button data-sc="rsi" class="sc-btn px-2.5 py-1 rounded text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] hover:opacity-90">4. RSI 자가 진화</button>
+      </div>
+
+      <div class="flex items-center gap-1 text-xs">
+        <button id="prevBtn" class="px-2 py-1 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] hover:opacity-90" title="이전 단계">◀</button>
+        <span id="stepCounter" class="font-mono tabular-nums px-1.5 text-[var(--muted-foreground)]">1 / 10</span>
+        <button id="nextBtn" class="px-2 py-1 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)] hover:opacity-90" title="다음 단계">▶</button>
+      </div>
+    </div>
+
+    <!-- SVG 시퀀스 다이어그램 캔버스 -->
+    <div class="w-full rounded border border-[var(--card-border)] bg-[var(--card)] px-1.5 py-1">
+      <svg id="seqSvg" viewBox="0 0 760 288" class="w-full h-auto block"></svg>
+    </div>
+
+    <!-- 하단 선택 메시지 인스펙터 -->
+    <div class="min-h-[68px] px-3 py-2 rounded border border-[var(--card-border)] bg-[var(--card)]">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <span id="stepBadge" class="text-xs font-mono font-semibold px-1.5 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] shrink-0">STEP 1</span>
+          <span id="stepRoute" class="text-xs font-semibold truncate">대표 (Web UI) → Server (Company)</span>
+        </div>
+        <span id="stepFile" class="text-xs font-mono text-[var(--code-foreground)] bg-[var(--secondary)] px-1.5 py-0.5 rounded shrink-0">server/company.js</span>
+      </div>
+      <p id="stepDetail" class="text-xs text-[var(--muted-foreground)] mt-1 leading-relaxed"></p>
+    </div>
+  </div>
+
+  <script>
+    const SCENARIOS = {
+      task: {
+        actors: [
+          { name: '대표 (Web)', sub: 'app.js' },
+          { name: 'Server', sub: 'company.js' },
+          { name: '총괄 (pm)', sub: 'roles/pm' },
+          { name: '기획·검토', sub: 'analysis·review' },
+          { name: '개발', sub: 'developer' },
+          { name: '테스트', sub: 'tester' }
+        ],
+        frames: [
+          { start: 7, end: 8, col1: 4, col2: 5, tag: 'loop 최대 3회 반려' }
+        ],
+        steps: [
+          {
+            from: 0, to: 1, kind: 'req',
+            label: '① POST /api/chat (업무 지시)',
+            file: 'web/app.js → server/company.js',
+            detail: '대표님이 지시문과 첨부파일을 전송하면 handleChat()이 선택된 프로젝트(P-xxxx) 하위에 새 업무(T-xxxx)를 생성합니다.'
+          },
+          {
+            from: 1, to: 0, kind: 'res',
+            label: '② SSE: meeting & state',
+            file: 'server/company.js (_gatherForMeeting)',
+            detail: '활성 직원 전원을 회의실 좌표로 이동시키고 실시간 SSE 이벤트를 푸시해 도트 오피스 착수 회의를 연출합니다.'
+          },
+          {
+            from: 1, to: 2, kind: 'req',
+            label: '③ _deliver("pm") · 분류 요청',
+            file: 'roles/pm/CLAUDE.md',
+            detail: '총괄 큐에 초기 작업을 적재하고 Claude 프로세스를 실행하여 조사·단순수정·위험수정 중 최적 경로를 판단합니다.'
+          },
+          {
+            from: 2, to: 3, kind: 'req',
+            label: '④ [NOTE] 기획서·검토서 요청',
+            file: 'shared/<P>/<T>/analysis.md · review.md',
+            detail: '위험도 있는 수정일 경우 기획(analysis.md) 작성 후 개발검토(review.md)가 코드 반영 위치와 영향도를 연쇄 분석합니다.'
+          },
+          {
+            from: 3, to: 2, kind: 'res',
+            label: '⑤ [NOTE to="pm" type="report"]',
+            file: 'server/company.js (_sendNoteBetweenRoles)',
+            detail: '검토 완료 쪽지가 총괄에게 전달되면 총괄이 대표님께 올릴 승인 요약본을 정리합니다.'
+          },
+          {
+            from: 2, to: 0, kind: 'res',
+            label: '⑥ 승인 요청 (waiting_approval)',
+            file: 'SSE: state · [NOTE type="approve"]',
+            detail: '오피스 캐릭터 머리 위에 승인 느낌표가 표시되며 UI에 승인/반려 결재 카드가 노출됩니다.'
+          },
+          {
+            from: 0, to: 1, kind: 'req',
+            label: '⑦ POST /api/approve (대표 승인)',
+            file: 'server/index.js → approveTask()',
+            detail: '대표님이 승인 코멘트를 남기면 총괄이 즉시 개발 담당(developer)에게 구현 착수 쪽지를 발송합니다.'
+          },
+          {
+            from: 1, to: 4, kind: 'req',
+            label: '⑧ 소스 코드 수정 & changes.md',
+            file: 'roles/developer · project.refPath',
+            detail: '유일하게 쓰기 권한이 허용된 developer가 실제 프로젝트(refPath) 또는 시스템 코드를 수정하고 변경 내역을 남깁니다.'
+          },
+          {
+            from: 4, to: 5, kind: 'req',
+            label: '⑨ 검증 실행 (실패 시 개발 재시도)',
+            file: 'roles/tester · maxRetries: 3',
+            detail: '테스터가 빌드·단위 검증을 수행합니다. 실패 시 최대 3회까지 developer로 자동 반려(retry_dev) 루프를 돕니다.'
+          },
+          {
+            from: 5, to: 0, kind: 'res',
+            label: '⑩ 최종 보고서(report.md) & 완료',
+            file: 'shared/<P>/<T>/report.md · SSE: state',
+            detail: '검증 통과 시 총괄이 최종 보고서를 취합하여 업무 상태를 done으로 마감하고 상단 업무 요약 팝업에 게시합니다.'
+          }
+        ]
+      },
+
+      cli: {
+        actors: [
+          { name: 'Web UI', sub: 'EventSource' },
+          { name: 'Company 엔진', sub: 'company.js' },
+          { name: 'Account·Setup', sub: 'accounts·setup' },
+          { name: 'Claude CLI', sub: 'stream-json' },
+          { name: 'PreToolUse 훅', sub: 'guard.js' }
+        ],
+        frames: [
+          { start: 3, end: 4, col1: 3, col2: 4, tag: 'alt 권한·Git 검사' }
+        ],
+        steps: [
+          {
+            from: 1, to: 2, kind: 'req',
+            label: '① 활성 계정 환경변수 조회',
+            file: 'server/accounts.js',
+            detail: '선택된 다중 계정에 따라 ANTHROPIC_API_KEY 또는 격리된 구독 폴더(CLAUDE_CONFIG_DIR) 환경변수를 조합합니다.'
+          },
+          {
+            from: 1, to: 3, kind: 'req',
+            label: '② spawn("claude -p --resume")',
+            file: 'server/company.js (L1611-L1643)',
+            detail: '역할 폴더(roles/<role>)를 cwd로 지정해 stream-json 포맷과 프로젝트별 세션 ID(--resume)로 자식 프로세스를 띄웁니다.'
+          },
+          {
+            from: 3, to: 3, kind: 'req',
+            label: '③ 지침 & 1차 deny 정책 로드',
+            file: 'CLAUDE.md · PERSONA.md · settings.json',
+            detail: '역할 지침과 동료 페르소나를 읽고 .claude/settings.json의 1차 deny 목록(git commit/push, gh 등)을 적용합니다.'
+          },
+          {
+            from: 3, to: 4, kind: 'req',
+            label: '④ PreToolUse 훅 실행 (stdin)',
+            file: 'server/hooks/guard.js',
+            detail: 'Bash, Write, Edit 등 도구 실행 직전 guard.js가 호출되어 실행 명령어와 대상 파일 절대 경로를 정밀 검사합니다.'
+          },
+          {
+            from: 4, to: 3, kind: 'err',
+            label: '⑤ 위반 시 exit(2) 차단 / 통과 exit(0)',
+            file: 'server/git-policy.js · guard.js',
+            detail: 'Git 쓰기 명령, 불변 코어(guard.js·data/·.git), 타 역할의 소스 수정 시도 시 exit(2)로 즉시 차단하고 경고를 띄웁니다.'
+          },
+          {
+            from: 3, to: 1, kind: 'res',
+            label: '⑥ stdout NDJSON 스트림 수신',
+            file: 'evt.type === "assistant" | "tool_use"',
+            detail: '실시간으로 쏟아지는 텍스트 첫 줄과 실행 중인 도구 이름(Read, Edit, Bash 등)을 줄 단위로 파싱합니다.'
+          },
+          {
+            from: 1, to: 0, kind: 'res',
+            label: '⑦ SSE 말풍선 · 최근 도구 푸시',
+            file: 'GET /api/events (SSE)',
+            detail: '캐릭터 말풍선과 좌측 대시보드의 직원별 최근 실행 도구 3개, 상태(working/thinking)를 즉시 갱신합니다.'
+          },
+          {
+            from: 3, to: 1, kind: 'res',
+            label: '⑧ result 수신 & 토큰 비용 기록',
+            file: 'evt.usage · MODEL_PRICING',
+            detail: '프로세스 종료 시 입출력 토큰을 모델 단가표(opus/sonnet/haiku)로 환산해 일별 사용량 및 세션 ID를 저장합니다.'
+          },
+          {
+            from: 1, to: 1, kind: 'req',
+            label: '⑨ _handleLiveOutput · [NOTE] 인계',
+            file: 'server/company.js',
+            detail: '최종 응답 말미의 [NOTE to="..." type="..."] 블록을 추출해 사내 메신저에 기록하고 다음 담당자 큐를 깨웁니다.'
+          }
+        ]
+      },
+
+      modes: {
+        actors: [
+          { name: '대표 (Web)', sub: '채팅 입력창' },
+          { name: 'handleChat', sub: '멘션 라우터' },
+          { name: '작업 큐·Procs', sub: '_deliver()' },
+          { name: '담당 에이전트', sub: 'sonnet (업무)' },
+          { name: '사적대화 세션', sub: 'haiku (잡담)' }
+        ],
+        frames: [
+          { start: 6, end: 8, col1: 1, col2: 3, tag: 'opt 긴급(Urgent) 선점' }
+        ],
+        steps: [
+          {
+            from: 0, to: 1, kind: 'req',
+            label: '① @역할 지시 (예: "@기획 정리해줘")',
+            file: 'POST /api/chat (mode: quick)',
+            detail: '총괄이 아닌 특정 역할을 직접 멘션하면 빠른 작업(Quick Mode)으로 분류하고 현재 프로젝트에 연결합니다.'
+          },
+          {
+            from: 1, to: 3, kind: 'req',
+            label: '② 단독 즉시 실행 (maxTurns: 15)',
+            file: 'shared/<P-ID>/quick/',
+            detail: '총괄 배정·검토·승인 절차를 모두 건너뛰고 지정된 역할 에이전트가 혼자 빠르게 처리합니다.'
+          },
+          {
+            from: 3, to: 0, kind: 'res',
+            label: '③ 결론 중심 5줄 이내 직답',
+            file: 'SSE: state & message (tag: quick)',
+            detail: '다른 직원에게 위임하지 않고 대표님(to="user")께 바로 핵심 요약을 보고합니다.'
+          },
+          {
+            from: 0, to: 1, kind: 'req',
+            label: '④ @이름 멘션 (예: "@나갑돌 점심 뭐먹지")',
+            file: 'POST /api/chat (mode: chat)',
+            detail: '직원 이름을 멘션하고 업무 키워드가 없으면 사적 대화(Casual Chat)로 분기합니다 (업무 키워드 포함 시 업무로 자동 전환).'
+          },
+          {
+            from: 1, to: 4, kind: 'req',
+            label: '⑤ 도구 전면 차단 & haiku 1턴 호출',
+            file: '--disallowedTools · sessions.chat',
+            detail: '파일 읽기/쓰기/쉘 도구를 모두 막고 업무 세션(sessions.work)과 분리된 별도 채팅 세션으로 가볍게 호출합니다.'
+          },
+          {
+            from: 4, to: 0, kind: 'res',
+            label: '⑥ 업무 기억 오염 없는 일상 수다 응답',
+            file: '메신저 범위: 잡담(chat)',
+            detail: '캐릭터 고유 말투(PERSONA.md)가 반영된 가벼운 응답을 말풍선과 잡담 필터에 표시합니다.'
+          },
+          {
+            from: 0, to: 1, kind: 'req',
+            label: '⑦ 긴급 버튼 ON 상태로 지시 전송',
+            file: 'POST /api/chat { urgent: true }',
+            detail: '진행 중인 작업보다 먼저 처리해야 하는 긴급 지시가 입력됩니다.'
+          },
+          {
+            from: 1, to: 2, kind: 'err',
+            label: '⑧ 실행 중 proc SIGTERM & 큐 재적재',
+            file: 'server/company.js (_deliver L1025)',
+            detail: '현재 돌고 있는 자식 프로세스를 안전하게 중단(interruptedByUrgent)하고 기존 작업을 큐 앞쪽(긴급 바로 뒤)에 보존합니다.'
+          },
+          {
+            from: 2, to: 3, kind: 'req',
+            label: '⑨ 긴급 건 선처리 후 기존 작업 자동 재개',
+            file: 'server/company.js (_drainQueue)',
+            detail: '긴급 지시를 최우선 완료한 직후, 유실 없이 대기 중이던 이전 작업을 이어서 실행합니다.'
+          }
+        ]
+      },
+
+      rsi: {
+        actors: [
+          { name: '대표 / 루프', sub: 'RSI 관제탭' },
+          { name: 'RSIEngine', sub: 'server/rsi.js' },
+          { name: '기획·검토', sub: '1~2단계 진단' },
+          { name: '개발 (구현)', sub: '4단계 수정' },
+          { name: '검증·테스터', sub: '5단계 무결성' },
+          { name: '총괄 · 런처', sub: '6단계·Exit75' }
+        ],
+        frames: [
+          { start: 5, end: 6, col1: 1, col2: 4, tag: 'alt 실패 시 즉시 자동 롤백' }
+        ],
+        steps: [
+          {
+            from: 0, to: 1, kind: 'req',
+            label: '① POST /api/rsi/start (자가 진화 시작)',
+            file: 'server/rsi.js (startLoop / runSingleCycle)',
+            detail: '집중 테마(UI/프롬프트/백엔드), 일일 예산 한도($5), 연속 세대 한도를 확인한 뒤 새 사이클(RSI-xxxx)을 시작합니다.'
+          },
+          {
+            from: 1, to: 2, kind: 'req',
+            label: '② ① Observe(기획) → ② Review(검토)',
+            file: 'proposal.md · review.md (RSI_READONLY_SYSTEM=1)',
+            detail: '시스템 파일 수정이 잠긴 상태에서 기획이 개선 가설을 세우고 개발검토가 아키텍처 안전성을 심사합니다.'
+          },
+          {
+            from: 1, to: 0, kind: 'res',
+            label: '③ ③ Approval (반자동 승인 / 자율 통과)',
+            file: 'autonomy: "semi" | "full"',
+            detail: 'semi 모드면 대표님의 /api/rsi/approve 결재를 대기하고, full(완전자율) 모드면 즉시 4단계로 직행합니다.'
+          },
+          {
+            from: 1, to: 1, kind: 'req',
+            label: '④ SHA-256 사전 스냅샷 백업 생성',
+            file: 'data/live/rsi-snapshots/<cycleId>/',
+            detail: '자가 수정 직전 web/, server/, roles/, config.json 전체 대상의 원본 파일과 해시를 스냅샷으로 보존합니다.'
+          },
+          {
+            from: 1, to: 3, kind: 'req',
+            label: '⑤ ④ Implement (시스템 코드 자가 수정)',
+            file: 'shared/RSI/<cycleId>/changes.md',
+            detail: 'developer가 불변 코어(guard.js 등)를 제외한 허용 범위 내 UI·백엔드·프롬프트 코드를 직접 개선합니다.'
+          },
+          {
+            from: 1, to: 4, kind: 'req',
+            label: '⑥ ⑤ Verify (문법·DOM·모듈·테스터 검증)',
+            file: 'node --check · 필수 DOM ID · 스모크 로드',
+            detail: '모든 JS 문법, JSON 파싱, index.html 핵심 ID 보존, 백엔드 require 스모크 테스트 및 테스터 검증을 수행합니다.'
+          },
+          {
+            from: 4, to: 1, kind: 'err',
+            label: '⑦ [실패 시] 스냅샷 자동 롤백 & 중단',
+            file: 'server/rsi.js (rollbackSnapshot)',
+            detail: '검증 항목 중 하나라도 실패하면 4단계 백업본으로 수정/신규 파일을 즉시 원상 복구해 시스템 파손을 방지합니다.'
+          },
+          {
+            from: 1, to: 5, kind: 'req',
+            label: '⑧ ⑥ Reflect (Gen N 승격 & 진화 기록)',
+            file: 'RSI_MEMORY.md · shared/RSI/EVOLUTION.md',
+            detail: '검증 통과 시 총괄이 세대 번호(Gen N)를 올리고 학습 기억과 진화 연대기를 누적 기록합니다.'
+          },
+          {
+            from: 0, to: 5, kind: 'req',
+            label: '⑨ POST /api/rsi/restart (서버 핫 재시작)',
+            file: 'server/index.js → process.exit(75)',
+            detail: '백엔드 코드가 진화한 경우 핫 재시작 호출 시 열린 소켓을 정리하고 특수 종료 코드 75로 종료합니다.'
+          },
+          {
+            from: 5, to: 1, kind: 'res',
+            label: '⑩ 슈퍼바이저 감지 → 250ms 후 재기동',
+            file: 'server/launcher.js (supervise)',
+            detail: 'launcher.js 데몬이 코드 75를 감지해 진화된 새 백엔드 모듈로 서버를 즉시 다시 띄웁니다.'
+          }
+        ]
+      }
+    };
+
+    const svg = document.getElementById('seqSvg');
+    const stepBadge = document.getElementById('stepBadge');
+    const stepRoute = document.getElementById('stepRoute');
+    const stepFile = document.getElementById('stepFile');
+    const stepDetail = document.getElementById('stepDetail');
+    const stepCounter = document.getElementById('stepCounter');
+
+    let currentSc = 'task';
+    let currentStep = 0;
+
+    function el(tag, attrs = {}, text = '') {
+      const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+      if (text) node.textContent = text;
+      return node;
+    }
+
+    function render() {
+      const sc = SCENARIOS[currentSc];
+      const nCols = sc.actors.length;
+      const nSteps = sc.steps.length;
+      const W = 760;
+      const padX = nCols === 6 ? 64 : 76;
+      const spanW = W - padX * 2;
+      const colX = sc.actors.map((_, i) => Math.round(padX + (spanW * i) / (nCols - 1)));
+
+      const headerY = 4;
+      const headerH = 34;
+      const startY = 54;
+      const rowH = nSteps <= 9 ? 25 : 23;
+      const bottomY = startY + (nSteps - 1) * rowH + 16;
+      const totalH = bottomY + 6;
+
+      svg.setAttribute('viewBox', `0 0 ${W} ${totalH}`);
+      svg.innerHTML = '';
+
+      // Arrow markers
+      const defs = el('defs');
+      const mkMarker = (id, color) => {
+        const m = el('marker', {
+          id, viewBox: '0 0 10 10', refX: '9', refY: '5',
+          markerWidth: '6', markerHeight: '6', orient: 'auto-start-reverse'
+        });
+        m.appendChild(el('path', { d: 'M 0 1.5 L 10 5 L 0 8.5 z', fill: color }));
+        return m;
+      };
+      defs.appendChild(mkMarker('m-norm', 'var(--muted-foreground)'));
+      defs.appendChild(mkMarker('m-act', 'var(--primary)'));
+      defs.appendChild(mkMarker('m-err', 'var(--error)'));
+      svg.appendChild(defs);
+
+      const activeStepObj = sc.steps[currentStep];
+
+      // Lifelines
+      colX.forEach((x, idx) => {
+        const isParticipant = activeStepObj && (activeStepObj.from === idx || activeStepObj.to === idx);
+        svg.appendChild(el('line', {
+          x1: x, y1: headerY + headerH, x2: x, y2: bottomY,
+          stroke: isParticipant ? 'var(--primary)' : 'var(--border)',
+          'stroke-width': isParticipant ? '1.5' : '1',
+          'stroke-dasharray': '4 3',
+          opacity: isParticipant ? '0.85' : '0.7'
+        }));
+      });
+
+      // Combined fragment frames (loop / alt / opt)
+      (sc.frames || []).forEach((fr) => {
+        const fx1 = Math.min(colX[fr.col1], colX[fr.col2]) - 36;
+        const fx2 = Math.max(colX[fr.col1], colX[fr.col2]) + 36;
+        const fy1 = startY + fr.start * rowH - 13;
+        const fy2 = startY + fr.end * rowH + 11;
+        svg.appendChild(el('rect', {
+          x: Math.max(4, fx1), y: fy1,
+          width: Math.min(W - 8, fx2) - Math.max(4, fx1),
+          height: fy2 - fy1,
+          rx: '4',
+          fill: 'var(--secondary)',
+          'fill-opacity': '0.28',
+          stroke: 'var(--card-border)',
+          'stroke-width': '1',
+          'stroke-dasharray': '3 2'
+        }));
+        svg.appendChild(el('text', {
+          x: Math.max(10, fx1 + 6), y: fy1 + 11,
+          fill: 'var(--muted-foreground)',
+          class: 'seq-label',
+          'font-family': 'monospace'
+        }, `[${fr.tag}]`));
+      });
+
+      // Actor header boxes
+      const boxW = nCols === 6 ? 114 : 124;
+      sc.actors.forEach((act, idx) => {
+        const x = colX[idx];
+        const isParticipant = activeStepObj && (activeStepObj.from === idx || activeStepObj.to === idx);
+        svg.appendChild(el('rect', {
+          x: x - boxW / 2, y: headerY, width: boxW, height: headerH, rx: '5',
+          fill: isParticipant ? 'color-mix(in srgb, var(--primary) 14%, var(--sidebar))' : 'var(--sidebar)',
+          stroke: isParticipant ? 'var(--primary)' : 'var(--card-border)',
+          'stroke-width': isParticipant ? '1.5' : '1',
+          class: 'actor-box'
+        }));
+        svg.appendChild(el('text', {
+          x, y: headerY + 14,
+          'text-anchor': 'middle',
+          fill: 'var(--foreground)',
+          'font-size': '12',
+          'font-weight': '600'
+        }, act.name));
+        svg.appendChild(el('text', {
+          x, y: headerY + 28,
+          'text-anchor': 'middle',
+          fill: 'var(--muted-foreground)',
+          'font-size': '12',
+          'font-family': 'monospace'
+        }, act.sub));
+      });
+
+      // Sequence arrows & interactive hit rows
+      sc.steps.forEach((st, idx) => {
+        const y = startY + idx * rowH;
+        const active = idx === currentStep;
+        const x1 = colX[st.from];
+        const x2 = colX[st.to];
+
+        // Selected highlight band
+        if (active) {
+          svg.appendChild(el('rect', {
+            x: 4, y: y - 12, width: W - 8, height: rowH - 1, rx: '4',
+            fill: 'var(--primary)', 'fill-opacity': '0.10'
+          }));
+        }
+
+        // Activation dots on lifelines
+        const dotColor = active ? (st.kind === 'err' ? 'var(--error)' : 'var(--primary)') : 'var(--muted-foreground)';
+        svg.appendChild(el('circle', { cx: x1, cy: y, r: active ? '3.5' : '2.5', fill: dotColor }));
+
+        const strokeColor = st.kind === 'err'
+          ? 'var(--error)'
+          : (active ? 'var(--primary)' : 'var(--foreground)');
+        const markerUrl = st.kind === 'err'
+          ? 'url(#m-err)'
+          : (active ? 'url(#m-act)' : 'url(#m-norm)');
+        const dash = st.kind === 'res' ? '5 3' : (st.kind === 'err' ? '4 2' : null);
+
+        if (st.from === st.to) {
+          const dir = idx && st.from === nCols - 1 ? -1 : 1;
+          const loopW = 28 * dir;
+          const p = el('path', {
+            d: `M ${x1} ${y - 4} L ${x1 + loopW} ${y - 4} L ${x1 + loopW} ${y + 5} L ${x1 + 5 * dir} ${y + 5}`,
+            fill: 'none',
+            stroke: strokeColor,
+            'stroke-width': active ? '2' : '1.3',
+            'marker-end': markerUrl,
+            opacity: active ? '1' : '0.78'
+          });
+          if (dash) p.setAttribute('stroke-dasharray', dash);
+          svg.appendChild(p);
+
+          const tx = dir > 0 ? x1 + 34 : x1 - 34;
+          const anchor = dir > 0 ? 'start' : 'end';
+          svg.appendChild(el('text', {
+            x: tx, y: y + 4,
+            'text-anchor': anchor,
+            fill: active ? 'var(--foreground)' : 'var(--muted-foreground)',
+            'font-weight': active ? '600' : '400',
+            class: 'seq-label'
+          }, st.label));
+        } else {
+          const dir = x2 > x1 ? 1 : -1;
+          const line = el('line', {
+            x1: x1 + 4 * dir, y1: y, x2: x2 - 5 * dir, y2: y,
+            stroke: strokeColor,
+            'stroke-width': active ? '2' : '1.3',
+            'marker-end': markerUrl,
+            opacity: active ? '1' : '0.78'
+          });
+          if (dash) line.setAttribute('stroke-dasharray', dash);
+          svg.appendChild(line);
+
+          const mid = (x1 + x2) / 2;
+          let tx = mid;
+          let anchor = 'middle';
+          if (mid < 145) {
+            tx = Math.min(x1, x2) + 8;
+            anchor = 'start';
+          } else if (mid > W - 145) {
+            tx = Math.max(x1, x2) - 8;
+            anchor = 'end';
+          }
+
+          svg.appendChild(el('text', {
+            x: tx, y: y - 4,
+            'text-anchor': anchor,
+            fill: st.kind === 'err' ? 'var(--error)' : (active ? 'var(--foreground)' : 'var(--muted-foreground)'),
+            'font-weight': active ? '600' : '400',
+            class: 'seq-label'
+          }, st.label));
+        }
+
+        // Transparent interactive hit row
+        const hit = el('rect', {
+          x: 4, y: y - 12, width: W - 8, height: rowH, rx: '4',
+          fill: 'transparent', class: 'row-hit'
+        });
+        hit.addEventListener('click', () => {
+          currentStep = idx;
+          render();
+        });
+        svg.appendChild(hit);
+      });
+
+      // Inspector update
+      const s = sc.steps[currentStep];
+      const fromName = sc.actors[s.from].name;
+      const toName = sc.actors[s.to].name;
+      stepBadge.textContent = `STEP ${currentStep + 1}`;
+      stepRoute.textContent = s.from === s.to ? `${fromName} (내부 처리)` : `${fromName} → ${toName}`;
+      stepFile.textContent = s.file;
+      stepDetail.textContent = s.detail;
+      stepCounter.textContent = `${currentStep + 1} / ${nSteps}`;
+    }
+
+    document.querySelectorAll('.sc-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        currentSc = btn.dataset.sc;
+        currentStep = 0;
+        document.querySelectorAll('.sc-btn').forEach((b) => {
+          const on = b === btn;
+          b.className = on
+            ? 'sc-btn px-2.5 py-1 rounded text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]'
+            : 'sc-btn px-2.5 py-1 rounded text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] hover:opacity-90';
+        });
+        render();
+      });
+    });
+
+    document.getElementById('prevBtn').addEventListener('click', () => {
+      const len = SCENARIOS[currentSc].steps.length;
+      currentStep = (currentStep - 1 + len) % len;
+      render();
+    });
+
+    document.getElementById('nextBtn').addEventListener('click', () => {
+      const len = SCENARIOS[currentSc].steps.length;
+      currentStep = (currentStep + 1) % len;
+      render();
+    });
+
+    render();
+  </script>
+</body>
+</html>

@@ -12,6 +12,7 @@
 const os = require('os');
 const path = require('path');
 const { execSync, spawnSync } = require('child_process');
+const { exportAllProjectSessions } = require('./export-session');
 
 const ROOT = path.resolve(__dirname, '..');
 const mode = process.argv[2] || 'status';
@@ -22,6 +23,11 @@ function run(cmd, opts = {}) {
 
 function main() {
   if (mode === 'save') {
+    // 저장 전 현재 기기의 Antigravity 대화 세션도 .agents/sessions/ 에 자동 백업
+    try {
+      exportAllProjectSessions();
+    } catch {}
+
     const status = run('git status --porcelain');
     if (!status) {
       console.log('[sync:save] 변경된 파일이 없습니다. 원격 저장소와 최신 상태를 확인합니다...');

@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .tone-1 { border-color: color-mix(in srgb, var(--chart-1) 45%, var(--card-border)); background: color-mix(in srgb, var(--chart-1) 10%, var(--card)); }
+    .tone-2 { border-color: color-mix(in srgb, var(--chart-2) 45%, var(--card-border)); background: color-mix(in srgb, var(--chart-2) 10%, var(--card)); }
+    .tone-3 { border-color: color-mix(in srgb, var(--chart-3) 45%, var(--card-border)); background: color-mix(in srgb, var(--chart-3) 10%, var(--card)); }
+    .tone-4 { border-color: color-mix(in srgb, var(--chart-4) 45%, var(--card-border)); background: color-mix(in srgb, var(--chart-4) 10%, var(--card)); }
+    .tone-5 { border-color: color-mix(in srgb, var(--chart-5) 45%, var(--card-border)); background: color-mix(in srgb, var(--chart-5) 10%, var(--card)); }
+    .tone-err { border-color: color-mix(in srgb, var(--error) 50%, var(--card-border)); background: color-mix(in srgb, var(--error) 10%, var(--card)); }
+    .tone-ok { border-color: color-mix(in srgb, var(--success) 50%, var(--card-border)); background: color-mix(in srgb, var(--success) 10%, var(--card)); }
+    .node-btn { transition: transform 120ms ease, border-color 120ms ease, box-shadow 120ms ease; }
+    .node-btn:hover { border-color: var(--primary); }
+    .node-active { border-color: var(--primary) !important; box-shadow: 0 0 0 1px var(--primary); }
+    .pill-dot-1 { background: var(--chart-1); }
+    .pill-dot-2 { background: var(--chart-2); }
+    .pill-dot-3 { background: var(--chart-3); }
+    .pill-dot-4 { background: var(--chart-4); }
+  </style>
+</head>
+<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0">
+  <div class="py-2 space-y-2.5 select-none">
+    <!-- 상단 탭 네비게이션 -->
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)]">
+      <div class="flex flex-wrap items-center gap-1" id="tabs">
+        <button data-tab="layers" class="tab-btn px-2.5 py-1 rounded text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">1. 전체 계층 구조</button>
+        <button data-tab="workflow" class="tab-btn px-2.5 py-1 rounded text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] hover:opacity-90">2. 에이전트 협업 흐름</button>
+        <button data-tab="rsi" class="tab-btn px-2.5 py-1 rounded text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] hover:opacity-90">3. RSI 자가 진화</button>
+        <button data-tab="security" class="tab-btn px-2.5 py-1 rounded text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] hover:opacity-90">4. 이중 보안 &amp; 저장소</button>
+      </div>
+      <span class="text-xs text-[var(--muted-foreground)]">노드 클릭 시 하단 상세 표시</span>
+    </div>
+
+    <!-- 탭 1: 전체 4계층 시스템 구조 -->
+    <div id="pane-layers" class="tab-pane space-y-1.5">
+      <!-- Tier 1: Frontend -->
+      <div class="flex items-stretch gap-2">
+        <div class="w-24 shrink-0 flex flex-col justify-center px-2 py-1 rounded border border-[var(--card-border)] bg-[var(--sidebar)]">
+          <div class="flex items-center gap-1.5 text-xs font-semibold"><span class="w-2 h-2 rounded-full pill-dot-1"></span>Frontend</div>
+          <div class="text-xs text-[var(--muted-foreground)] font-mono">web/</div>
+        </div>
+        <div class="grid grid-cols-3 gap-1.5 flex-1">
+          <button data-node="web_app" class="node-btn text-left px-2.5 py-1.5 rounded border tone-1">
+            <div class="text-xs font-semibold truncate">관제 UI &amp; 상태 동기화</div>
+            <div class="text-xs text-[var(--muted-foreground)] font-mono truncate">index.html · app.js</div>
+          </button>
+          <button data-node="web_office" class="node-btn text-left px-2.5 py-1.5 rounded border tone-1">
+            <div class="text-xs font-semibold truncate">32×20 도트 오피스 엔진</div>
+            <div class="text-xs text-[var(--muted-foreground)] font-mono truncate">office.js · assets/</div>
+          </button>
+          <button data-node="web_panels" class="node-btn text-left px-2.5 py-1.5 rounded border tone-1">
+            <div class="text-xs font-semibold truncate">대시보드 · 메신저 · RSI</div>
+            <div class="text-xs text-[var(--muted-foreground)] truncate">3탭 관제 &amp; @멘션 채팅</div>
+          </button>
+        </div>
+      </div>
+
+      <!-- Flow Connector 1 -->
+      <div class="flex items-center justify-center gap-6 text-xs text-[var(--muted-foreground)] py-0.5">
+        <span class="font-mono">▲ SSE 실시간 푸시 (/api/events)</span>
+        <span class="text-[var(--border)]">|</span>
+        <span class="font-mono">▼ REST API 16종 (/api/chat, /api/rsi/* 등)</span>
+      </div>
+
+      <!-- Tier 2: Backend Server -->
+      <div class="flex items-stretch gap-2">
+        <div class="w-24 shrink-0 flex flex-col justify-center px-2 py-1 rounded border border-[var(--card-border)] bg-[var(--sidebar)]">
+          <div class="flex items-center gap-1.5 text-xs font-semibold"><span class="w-2 h-2 rounded-full pill-dot-2"></span>Backend</div>
+          <div class="text-xs text-[var(--muted-foreground)] font-mono">server/ :7777</div>
+        </div>
+        <div class="grid grid-cols-4 gap-1.5 flex-1">
+          <button data-node="srv_launcher" class="node-btn text-left px-2 py-1.5 rounded border tone-2">
+            <div class="text-xs font-semibold truncate">슈퍼바이저 런처</div>
+            <div class="text-xs text-[var(--muted-foreground)] font-mono truncate">launcher.js</div>
+          </button>
+          <button data-node="srv_index" class="node-btn text-left px-2 py-1.5 rounded border tone-2">
+            <div class="text-xs font-semibold truncate">HTTP · SSE 서버</div>
+            <div class="text-xs text-[var(--muted-foreground)] font-mono truncate">index.js</div>
+          </button>
+          <button data-node="srv_company" class="node-btn text-left px-2 py-1.5 rounded border tone-2">
+            <div class="text-xs font-semibold truncate">오케스트레이터</div>
+            <div class="text-xs text-[var(--muted-foreground)] font-mono truncate">company.js</div>
+          </button>
+          <button data-node="srv_rsi_acc" class="node-btn text-left px-2 py-1.5 rounded border tone-2">
+            <div class="text-xs font-semibold truncate">RSI · 계정 · 인사</div>
+            <div class="text-xs text-[var(--muted-foreground)] font-mono truncate">rsi · accounts</div>
+          </button>
+        </div>
+      </div>
+
+      <!-- Flow Connector 2 -->
+      <div class="flex items-center justify-center gap-6 text-xs text-[var(--muted-foreground)] py-0.5">
+        <span class="font-mono">▼ spawn('claude -p --output-format stream-json')</span>
+        <span class="text-[var(--border)]">|</span>
+        <span class="font-mono">▲ 툴 활동 · 토큰 · [NOTE] 파싱</span>
+      </div>
+
+      <!-- Tier 3: Agents & Guard -->
+      <div class="flex items-stretch gap-2">
+        <div class="w-24 shrink-0 flex flex-col justify-center px-2 py-1 rounded border border-[var(--card-border)] bg-[var(--sidebar)]">
+          <div class="flex items-center gap-1.5 text-xs font-semibold"><span class="w-2 h-2 rounded-full pill-dot-3"></span>Agents</div>
+          <div class="text-xs text-[var(--muted-foreground)] font-mono">roles/ · hooks/</div>
+        </div>
+        <div class="grid grid-cols-3 gap-1.5 flex-1">
+          <button data-node="ag_workers" class="node-btn text-left px-2.5 py-1.5 rounded border tone-3">
+            <div class="text-xs font-semibold truncate">역할별 Claude 프로세스</div>
+            <div class="text-xs text-[var(--muted-foreground)] truncate">총괄·기획·검토·개발·테스트·디자인</div>
+          </button>
+          <button data-node="ag_setup" class="node-btn text-left px-2.5 py-1.5 rounded border tone-3">
+            <div class="text-xs font-semibold truncate">인격 · 프로토콜 주입</div>
+            <div class="text-xs text-[var(--muted-foreground)] font-mono truncate">setup.js · PROTOCOL.md</div>
+          </button>
+          <button data-node="ag_guard" class="node-btn text-left px-2.5 py-1.5 rounded border tone-err">
+            <div class="text-xs font-semibold truncate">PreToolUse 보안 가드</div>
+            <div class="text-xs text-[var(--muted-foreground)] font-mono truncate">guard.js · git-policy.js</div>
+          </button>
+        </div>
+      </div>
+
+      <!-- Flow Connector 3 -->
+      <div class="flex items-center justify-center gap-6 text-xs text-[var(--muted-foreground)] py-0.5">
+        <span class="font-mono">▼ 상태/이벤트 기록 &amp; SHA-256 백업</span>
+        <span class="text-[var(--border)]">|</span>
+        <span class="font-mono">▲ 산출물 공유 &amp; 타깃 소스 수정</span>
+      </div>
+
+      <!-- Tier 4: Storage -->
+      <div class="flex items-stretch gap-2">
+        <div class="w-24 shrink-0 flex flex-col justify-center px-2 py-1 rounded border border-[var(--card-border)] bg-[var(--sidebar)]">
+          <div class="flex items-center gap-1.5 text-xs font-semibold"><span class="w-2 h-2 rounded-full pill-dot-4"></span>Storage</div>
+          <div class="text-xs text-[var(--muted-foreground)] font-mono">data/ · shared/</div>
+        </div>
+        <div class="grid grid-cols-3 gap-1.5 flex-1">
+          <button data-node="st_data" class="node-btn text-left px-2.5 py-1.5 rounded border tone-4">
+            <div class="text-xs font-semibold truncate">런타임 상태 · 스냅샷</div>
+            <div class="text-xs text-[var(--muted-foreground)] font-mono truncate">data/live|mock/ · rsi</div>
+          </button>
+          <button data-node="st_shared" class="node-btn text-left px-2.5 py-1.5 rounded border tone-4">
+            <div class="text-xs font-semibold truncate">프로젝트별 협업 산출물</div>
+            <div class="text-xs text-[var(--muted-foreground)] font-mono truncate">shared/P-xxxx/T-xxxx/</div>
+          </button>
+          <button data-node="st_config" class="node-btn text-left px-2.5 py-1.5 rounded border tone-4">
+            <div class="text-xs font-semibold truncate">설정 &amp; 외부 참고 경로</div>
+            <div class="text-xs text-[var(--muted-foreground)] font-mono truncate">config.json · refPath</div>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 탭 2: 멀티에이전트 협업 및 채팅 라우팅 -->
+    <div id="pane-workflow" class="tab-pane hidden space-y-2">
+      <div class="grid grid-cols-12 gap-2 items-stretch">
+        <!-- 입력 라우터 -->
+        <button data-node="wf_router" class="node-btn col-span-3 flex flex-col justify-between text-left p-2.5 rounded border tone-2">
+          <div>
+            <div class="text-xs font-semibold">대표님 채팅 입력</div>
+            <div class="text-xs text-[var(--muted-foreground)] font-mono mt-0.5">POST /api/chat</div>
+          </div>
+          <div class="space-y-1 text-xs text-[var(--muted-foreground)] border-t border-[var(--card-border)] pt-1.5 mt-1.5">
+            <div>• 멘션 파싱 (@역할/@이름)</div>
+            <div>• 파일 첨부 (최대 10개)</div>
+            <div>• 긴급 선점 (Re-queue)</div>
+          </div>
+        </button>
+
+        <!-- 4가지 분기 트랙 -->
+        <div class="col-span-9 space-y-1.5">
+          <button data-node="wf_standard" class="node-btn w-full text-left px-2.5 py-2 rounded border tone-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold">① 일반 지시 / @총괄 — 업무 난이도별 3종 적응형 파이프라인</span>
+              <span class="text-xs font-mono text-[var(--muted-foreground)]">sonnet · 세션 유지</span>
+            </div>
+            <div class="text-xs text-[var(--muted-foreground)] mt-1 space-y-0.5">
+              <div>• <b>조사·정리</b>: 총괄(pm) → 기획(analyst) → 총괄 최종 보고 (승인 생략)</div>
+              <div>• <b>단순 수정</b>: 총괄(pm) → 대표 승인 → 개발(developer) → 최종 보고</div>
+              <div>• <b>위험 수정</b>: 총괄 → 기획 → 개발검토 → <b>대표 승인</b> → 개발 ⇄ 테스트(최대 3회) → 최종 보고</div>
+            </div>
+          </button>
+
+          <div class="grid grid-cols-2 gap-1.5">
+            <button data-node="wf_quick" class="node-btn text-left px-2.5 py-2 rounded border tone-3">
+              <div class="text-xs font-semibold">② @역할 멘션 — 빠른 작업 (Quick)</div>
+              <div class="text-xs text-[var(--muted-foreground)] mt-0.5">총괄·승인 생략 → 담당자 단독 처리(15턴) → 5줄 직답 (<span class="font-mono">shared/&lt;P&gt;/quick/</span>)</div>
+            </button>
+            <button data-node="wf_casual" class="node-btn text-left px-2.5 py-2 rounded border tone-4">
+              <div class="text-xs font-semibold">③ @이름 멘션 — 사적 대화 (Casual)</div>
+              <div class="text-xs text-[var(--muted-foreground)] mt-0.5">모든 툴 차단 + <span class="font-mono">haiku</span> 1턴 + 별도 세션(<span class="font-mono">sessions.chat</span>)으로 업무 기억 보호</div>
+            </button>
+          </div>
+
+          <button data-node="wf_note" class="node-btn w-full text-left px-2.5 py-1.5 rounded border border-[var(--card-border)] bg-[var(--card)]">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold">④ 에이전트 자율 인계 (<span class="font-mono">[NOTE]</span>) &amp; 긴급(Urgent) 인터럽트</span>
+              <span class="text-xs font-mono text-[var(--muted-foreground)]">SIGTERM → 큐 재적재</span>
+            </div>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 탭 3: RSI 6단계 자가 진화 엔진 -->
+    <div id="pane-rsi" class="tab-pane hidden space-y-1.5">
+      <div class="grid grid-cols-3 gap-2">
+        <button data-node="rsi_1" class="node-btn text-left p-2 rounded border tone-1">
+          <div class="flex items-center justify-between text-xs font-semibold">
+            <span>① Observe →</span>
+            <span class="font-mono text-[var(--muted-foreground)]">기획</span>
+          </div>
+          <div class="text-xs text-[var(--muted-foreground)] mt-1">코드·로그·UI 자기 진단 및 개선 가설 수립 (<span class="font-mono">proposal.md</span>)</div>
+        </button>
+
+        <button data-node="rsi_2" class="node-btn text-left p-2 rounded border tone-3">
+          <div class="flex items-center justify-between text-xs font-semibold">
+            <span>② Review →</span>
+            <span class="font-mono text-[var(--muted-foreground)]">개발검토</span>
+          </div>
+          <div class="text-xs text-[var(--muted-foreground)] mt-1">아키텍처 영향도·안전성·허용 범위 심사 (<span class="font-mono">review.md</span>)</div>
+        </button>
+
+        <button data-node="rsi_3" class="node-btn text-left p-2 rounded border tone-4">
+          <div class="flex items-center justify-between text-xs font-semibold">
+            <span>③ Approval ↴</span>
+            <span class="font-mono text-[var(--muted-foreground)]">거버넌스</span>
+          </div>
+          <div class="text-xs text-[var(--muted-foreground)] mt-1">반자동(<span class="font-mono">semi</span>) 대표 승인 대기 / 완전자율(<span class="font-mono">full</span>) 즉시 통과</div>
+        </button>
+      </div>
+
+      <div class="flex items-center justify-between px-2 text-xs text-[var(--muted-foreground)] font-mono">
+        <span>↳ 승인 통과 시 SHA-256 백업 후 구현 진입</span>
+        <span class="text-[var(--error)]">↩ 검증 실패 시 4단계 스냅샷으로 즉시 자동 롤백</span>
+      </div>
+
+      <div class="grid grid-cols-3 gap-2">
+        <button data-node="rsi_4" class="node-btn text-left p-2 rounded border tone-2">
+          <div class="flex items-center justify-between text-xs font-semibold">
+            <span>④ Implement →</span>
+            <span class="font-mono text-[var(--muted-foreground)]">개발</span>
+          </div>
+          <div class="text-xs text-[var(--muted-foreground)] mt-1">SHA-256 스냅샷 백업 후 <span class="font-mono">web·server·roles</span> 자가 수정</div>
+        </button>
+
+        <button data-node="rsi_5" class="node-btn text-left p-2 rounded border tone-err">
+          <div class="flex items-center justify-between text-xs font-semibold">
+            <span>⑤ Verify →</span>
+            <span class="font-mono text-[var(--muted-foreground)]">자동+테스트</span>
+          </div>
+          <div class="text-xs text-[var(--muted-foreground)] mt-1"><span class="font-mono">node --check</span>·JSON·DOM 검증 → 실패 시 즉시 자동 롤백</div>
+        </button>
+
+        <button data-node="rsi_6" class="node-btn text-left p-2 rounded border tone-ok">
+          <div class="flex items-center justify-between text-xs font-semibold">
+            <span>⑥ Reflect ↻</span>
+            <span class="font-mono text-[var(--muted-foreground)]">총괄</span>
+          </div>
+          <div class="text-xs text-[var(--muted-foreground)] mt-1"><span class="font-mono">Gen N</span> 승격 · <span class="font-mono">RSI_MEMORY.md</span> 누적 · 핫 재시작(Exit 75)</div>
+        </button>
+      </div>
+
+      <div class="flex items-center justify-between px-2.5 py-1.5 rounded border border-[var(--card-border)] bg-[var(--sidebar)] text-xs">
+        <span class="text-[var(--muted-foreground)]">안전 장치: 일일 비용 상한(<span class="font-mono">maxDailyCostUsd</span>) · 연속 실행 제한 · 세대별 원클릭 수동 롤백</span>
+        <span class="font-mono text-[var(--foreground)]">server/rsi.js</span>
+      </div>
+    </div>
+
+    <!-- 탭 4: 이중 보안 가드 및 권한 매트릭스 -->
+    <div id="pane-security" class="tab-pane hidden space-y-2">
+      <!-- 2중 차단 파이프라인 -->
+      <div class="grid grid-cols-3 gap-1.5">
+        <button data-node="sec_layer1" class="node-btn text-left p-2 rounded border tone-4">
+          <div class="text-xs font-semibold">① 1차 차단: CLI 권한 정책 →</div>
+          <div class="text-xs text-[var(--muted-foreground)] font-mono mt-0.5">.claude/settings.json</div>
+          <div class="text-xs text-[var(--muted-foreground)] mt-0.5"><span class="font-mono">deny</span> 규칙으로 Git 쓰기 및 <span class="font-mono">gh</span> 차단</div>
+        </button>
+        <button data-node="sec_layer2" class="node-btn text-left p-2 rounded border tone-err">
+          <div class="text-xs font-semibold">② 2차 차단: PreToolUse 훅 →</div>
+          <div class="text-xs text-[var(--muted-foreground)] font-mono mt-0.5">hooks/guard.js · git-policy.js</div>
+          <div class="text-xs text-[var(--muted-foreground)] mt-0.5">Bash 명령 파싱 &amp; 역할별 쓰기 경로 검증</div>
+        </button>
+        <button data-node="sec_immutable" class="node-btn text-left p-2 rounded border tone-3">
+          <div class="text-xs font-semibold">③ 불변 보안 코어 보호</div>
+          <div class="text-xs text-[var(--muted-foreground)] font-mono mt-0.5">guard · git-policy · data/</div>
+          <div class="text-xs text-[var(--muted-foreground)] mt-0.5"><span class="font-mono">developer</span> 및 RSI 모드도 수정 불가</div>
+        </button>
+      </div>
+
+      <!-- 권한 매트릭스 테이블 -->
+      <div class="rounded border border-[var(--card-border)] overflow-hidden text-xs">
+        <div class="grid grid-cols-12 bg-[var(--sidebar)] px-2.5 py-1.5 font-semibold border-b border-[var(--card-border)]">
+          <div class="col-span-3">역할 구분</div>
+          <div class="col-span-3">본인 폴더 · shared/</div>
+          <div class="col-span-3">타깃 소스 · 시스템 코드</div>
+          <div class="col-span-3">불변 코어 · Git 쓰기</div>
+        </div>
+        <div class="grid grid-cols-12 px-2.5 py-1.5 bg-[var(--card)] border-b border-[var(--card-border)] items-center">
+          <div class="col-span-3 font-semibold font-mono">developer (개발)</div>
+          <div class="col-span-3 text-[var(--success)]">쓰기 허용</div>
+          <div class="col-span-3 text-[var(--success)]">쓰기 허용 (RSI 구현 포함)</div>
+          <div class="col-span-3 text-[var(--error)]">절대 차단 (조회만 허용)</div>
+        </div>
+        <div class="grid grid-cols-12 px-2.5 py-1.5 bg-[var(--card)] items-center">
+          <div class="col-span-3 font-semibold">총괄·기획·검토·테스트·디자인</div>
+          <div class="col-span-3 text-[var(--success)]">쓰기 허용</div>
+          <div class="col-span-3 text-[var(--warning)]">읽기 전용 (쓰기 차단)</div>
+          <div class="col-span-3 text-[var(--error)]">절대 차단 (조회만 허용)</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 하단 상세 인스펙터 바 -->
+    <div id="inspector" class="min-h-[76px] px-3 py-2 rounded border border-[var(--card-border)] bg-[var(--card)]">
+      <div class="flex items-center justify-between gap-2">
+        <span id="insp-title" class="text-xs font-semibold">오케스트레이터 엔진</span>
+        <span id="insp-path" class="text-xs font-mono text-[var(--code-foreground)] bg-[var(--secondary)] px-1.5 py-0.5 rounded">server/company.js</span>
+      </div>
+      <p id="insp-desc" class="text-xs text-[var(--muted-foreground)] mt-1 leading-relaxed">
+        프로젝트(P-xxxx)·업무(T-xxxx) 상태 머신, 역할별 작업 큐와 Claude 헤드리스 자식 프로세스를 총괄하며 SSE 이벤트를 브로드캐스트합니다.
+      </p>
+    </div>
+  </div>
+
+  <script>
+    const DETAILS = {
+      web_app: {
+        title: '프론트엔드 관제 UI & 상태 동기화',
+        path: 'web/index.html · web/app.js · web/style.css',
+        desc: '외부 프레임워크 없이 순수 JS로 구현된 SPA입니다. EventSource(/api/events)로 실시간 상태·말풍선·토큰 비용을 수신하고 16개 REST 엔드포인트와 통신합니다.'
+      },
+      web_office: {
+        title: '32×20 도트 오피스 Canvas 렌더러',
+        path: 'web/office.js · assets/processed/char_01~12.png',
+        desc: '총관리더실·회의실·자료실·메인사무실·탕비실 5개 구역을 렌더링합니다. 대기 직원의 자유 배회, 3줄 롤링 말풍선, 가구 클릭 시 1.7배속 상호작용 및 2인 테이블 스몰톡을 처리합니다.'
+      },
+      web_panels: {
+        title: '3탭 좌측 패널 & @멘션 채팅창',
+        path: 'web/index.html · web/app.js',
+        desc: '실시간 직원 카드(최근 도구 3개), 날짜·태그별 사내 메신저 필터, RSI 세대 관제 패널과 하단 @역할/@이름 자동완성·파일 드래그앤드롭(최대 10개)·긴급 인터럽트 입력창을 제공합니다.'
+      },
+      srv_launcher: {
+        title: '백그라운드 런처 & 핫 재시작 슈퍼바이저',
+        path: 'server/launcher.js · start.bat · start-mock.bat',
+        desc: '기동 전 기존 7777 포트 및 하위 프로세스 트리를 정리하고 supervise 모드로 서버를 감시합니다. RSI가 종료 코드 75로 종료하면 250ms 만에 새 서버 코드를 핫 로드합니다.'
+      },
+      srv_index: {
+        title: '무의존성 Node.js HTTP & SSE 서버',
+        path: 'server/index.js',
+        desc: '외부 npm 패키지 없이 내장 http 모듈만으로 REST API 16종, 대용량 Base64 업로드(파일당 50MB), SSE 브로드캐스트(5초 주기 usage 포함), 정적 파일 서빙을 수행합니다.'
+      },
+      srv_company: {
+        title: '사내 멀티에이전트 오케스트레이션 엔진',
+        path: 'server/company.js',
+        desc: '프로젝트(P-xxxx)·업무(T-xxxx) 생명주기, 역할별 작업 큐, 긴급 선점 재적재(re-queue), [NOTE] 태그 기반 에이전트 간 업무 인계 및 MOCK 시뮬레이션을 총괄합니다.'
+      },
+      srv_rsi_acc: {
+        title: 'RSI 자가 진화 · 다중 계정 · 인사 모듈',
+        path: 'server/rsi.js · server/accounts.js · server/staff.js',
+        desc: '6단계 자가 진화 루프(RSIEngine), 구독 계정 폴더(CLAUDE_CONFIG_DIR) 분리 및 API 키 주입(AccountManager), 디자이너 채용·휴가·스프라이트 설정(staff.js)을 담당합니다.'
+      },
+      ag_workers: {
+        title: '역할별 Claude Code 헤드리스 프로세스',
+        path: 'roles/<role>/CLAUDE.md · PERSONA.md',
+        desc: '총괄(pm)·기획(analyst)·개발검토(reviewer)·개발(developer)·테스트(tester)·디자인(designer)이 각자의 폴더를 cwd로 삼아 stream-json 출력 및 --resume 세션 유지 방식으로 구동됩니다.'
+      },
+      ag_setup: {
+        title: '역할 환경 및 동적 페르소나 동기화기',
+        path: 'server/setup.js · roles/_shared/PROTOCOL.md',
+        desc: '서버 시작 및 직원 설정 변경 시 대표님 호칭, 동료 목록, 말투가 반영된 PERSONA.md와 1차 차단 규칙이 담긴 .claude/settings.json을 역할별로 자동 생성합니다.'
+      },
+      ag_guard: {
+        title: 'PreToolUse 런타임 보안 가드',
+        path: 'server/hooks/guard.js · server/git-policy.js',
+        desc: 'Claude가 Bash나 파일 쓰기 도구를 호출하기 직전에 실행되어 Git 쓰기 명령을 차단(조회는 허용)하고, 역할별 쓰기 허용 경로 및 불변 보안 코어 침범 여부를 검사합니다.'
+      },
+      st_data: {
+        title: '모드별 영속 데이터 & RSI 스냅샷 저장소',
+        path: 'data/live/ · data/mock/ · data/accounts/',
+        desc: 'LIVE와 MOCK 데이터를 분리 저장하며 state.json(업무·세션·토큰), events.jsonl(메신저 이력), rsi.json 및 SHA-256 사전 백업(rsi-snapshots/)을 보관합니다.'
+      },
+      st_shared: {
+        title: '프로젝트·업무별 공유 산출물 공간',
+        path: 'shared/<P-ID>/<T-ID>/ · shared/RSI/ · shared/uploads/',
+        desc: '기획서(analysis.md), 검토서(review.md), 변경내역(changes.md), 최종보고서(report.md), 빠른 작업 결과물(quick/), 자가 진화 연대기(EVOLUTION.md)가 저장됩니다.'
+      },
+      st_config: {
+        title: '계층형 설정 & 외부 타깃 프로젝트 경로',
+        path: 'config.json · config.local.json · project.refPath',
+        desc: '기본 설정(config.json) 위에 UI 변경분(config.local.json)을 병합합니다. 프로젝트마다 외부 소스 폴더(refPath)를 연결해 developer 에이전트가 실제 코드를 수정하게 할 수 있습니다.'
+      },
+      wf_router: {
+        title: '채팅 라우터 & 멘션 디스패처',
+        path: 'server/company.js (handleChat)',
+        desc: '메시지 앞부분의 @멘션이 역할명인지 직원 이름인지 판별해 일반 총괄 파이프라인, 빠른 작업(Quick), 사적 대화(Casual)로 분기하고 첨부파일 경로를 프롬프트에 주입합니다.'
+      },
+      wf_standard: {
+        title: '적응형 총괄 오케스트레이션 (3-Track)',
+        path: 'server/company.js · roles/pm/CLAUDE.md',
+        desc: '총괄(지화자)이 업무 위험도를 분류해 조사 업무는 승인 없이 기획 후 즉시 보고하고, 코드 수정은 대표 승인 게이트 및 최대 3회 테스트-개발 자동 반려 루프를 거칩니다.'
+      },
+      wf_quick: {
+        title: '빠른 작업 모드 (@역할 직결 호출)',
+        path: 'shared/<P-ID>/quick/ · quickMaxSteps: 15',
+        desc: '@기획, @개발 등 역할을 직접 지정하면 총괄 배정이나 승인 대기 없이 해당 직원이 즉시 단독 처리하여 결론 중심 5줄 이내로 대표님께 직답합니다.'
+      },
+      wf_casual: {
+        title: '사적 대화 모드 (@직원명 호출)',
+        path: 'sessions.chat · chatModel: haiku',
+        desc: '@지화자, @나갑돌 등 이름을 부르면 모든 파일·쉘 도구가 비활성화(--disallowedTools)되고 별도 채팅 세션으로 연결되어 업무 컨텍스트 오염 없이 가벼운 대화를 나눕니다.'
+      },
+      wf_note: {
+        title: '[NOTE] 자율 인계 프로토콜 & 긴급 선점',
+        path: 'roles/_shared/PROTOCOL.md · server/company.js',
+        desc: '에이전트 출력 말미의 [NOTE to="역할ID" type="..."] 블록을 파싱해 다음 담당자 큐로 자동 인계합니다. 긴급 지시 시 실행 중 프로세스를 중단하고 기존 잡을 큐 뒤로 재적재합니다.'
+      },
+      rsi_1: {
+        title: 'RSI 1단계 — Observe (자기 진단)',
+        path: 'shared/RSI/RSI-xxxx/proposal.md',
+        desc: '기획 담당이 집중 영역(UI/프롬프트/백엔드/지정 테마)과 누적 진화 기억(RSI_MEMORY.md)을 읽고 현재 시스템의 병목이나 개선 가설을 도출합니다 (시스템 파일 읽기 전용).'
+      },
+      rsi_2: {
+        title: 'RSI 2단계 — Review (안전성·영향도 검토)',
+        path: 'shared/RSI/RSI-xxxx/review.md',
+        desc: '개발검토 담당이 제안서의 부작용, 불변 보안 코어 침범 여부, 허용된 수정 스코프(roles/web/server) 준수 여부를 사전 검증합니다.'
+      },
+      rsi_3: {
+        title: 'RSI 3단계 — Approval Gate (거버넌스)',
+        path: 'server/rsi.js (autonomy: semi | full)',
+        desc: '반자동(semi) 모드에서는 대표님이 제안서와 검토서를 확인해 승인해야 구현으로 넘어가며, 완전자율(full) 모드에서는 검토 통과 즉시 구현 단계로 진입합니다.'
+      },
+      rsi_4: {
+        title: 'RSI 4단계 — Implement (스냅샷 & 자가 수정)',
+        path: 'data/live/rsi-snapshots/ · changes.md',
+        desc: '수정 전 대상 파일들의 SHA-256 해시와 원본 스냅샷을 백업한 뒤, 유일하게 시스템 쓰기 권한을 가진 개발 담당이 실제 코드·지침 파일을 수정합니다.'
+      },
+      rsi_5: {
+        title: 'RSI 5단계 — Verify (자동 무결성 검증 & 롤백)',
+        path: 'server/rsi.js · verify.md',
+        desc: 'JS 문법(node --check), JSON 파싱, 필수 DOM ID 존재 여부, 서버 모듈 로드 및 테스터 검증을 수행하며 단 하나라도 실패하면 스냅샷으로 즉시 자동 롤백합니다.'
+      },
+      rsi_6: {
+        title: 'RSI 6단계 — Reflect (세대 승격 & 핫 재시작)',
+        path: 'roles/_shared/RSI_MEMORY.md · shared/RSI/EVOLUTION.md',
+        desc: '검증 통과 시 Gen 번호를 올리고 진화 연대기를 기록합니다. 프론트엔드 변경 시 자동 새로고침 신호를, 백엔드 변경 시 Exit 75 핫 재시작 버튼을 활성화합니다.'
+      },
+      sec_layer1: {
+        title: '1차 보안 가드 — Claude CLI Deny 정책',
+        path: 'roles/<role>/.claude/settings.json',
+        desc: 'setup.js가 자동 생성하는 권한 파일로, git commit·push·pull·reset·checkout·clean·add 등 모든 Git 변경 하위 명령과 GitHub CLI(gh) 실행을 1차 차단합니다.'
+      },
+      sec_layer2: {
+        title: '2차 보안 가드 — PreToolUse 훅 프로세스',
+        path: 'server/hooks/guard.js · server/git-policy.js',
+        desc: '복합 쉘 파이프라인 속 숨겨진 Git 쓰기나 리다이렉션 덮어쓰기를 정밀 분석해 차단(종료 코드 2)하며, git status·log·diff·blame 등 안전한 조회만 허용합니다.'
+      },
+      sec_immutable: {
+        title: '불변 보안 코어 (Immutable Core)',
+        path: 'guard.js · git-policy.js · config.local.json · data/ · .git/',
+        desc: '자가 진화(RSI) 중인 developer 에이전트라도 보안 가드 자체나 로컬 계정 설정, 런타임 DB(data/), .git 폴더는 절대 수정·삭제할 수 없도록 하드코딩 보호됩니다.'
+      }
+    };
+
+    const tabBtns = document.querySelectorAll('.tab-btn');
+    const tabPanes = {
+      layers: document.getElementById('pane-layers'),
+      workflow: document.getElementById('pane-workflow'),
+      rsi: document.getElementById('pane-rsi'),
+      security: document.getElementById('pane-security')
+    };
+    const defaultNodePerTab = {
+      layers: 'srv_company',
+      workflow: 'wf_standard',
+      rsi: 'rsi_5',
+      security: 'sec_layer2'
+    };
+
+    const inspTitle = document.getElementById('insp-title');
+    const inspPath = document.getElementById('insp-path');
+    const inspDesc = document.getElementById('insp-desc');
+    const nodeBtns = document.querySelectorAll('.node-btn');
+
+    function selectNode(key) {
+      const info = DETAILS[key];
+      if (!info) return;
+      nodeBtns.forEach((b) => b.classList.toggle('node-active', b.dataset.node === key));
+      inspTitle.textContent = info.title;
+      inspPath.textContent = info.path;
+      inspDesc.textContent = info.desc;
+    }
+
+    tabBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.tab;
+        tabBtns.forEach((b) => {
+          const active = b === btn;
+          b.className = active
+            ? 'tab-btn px-2.5 py-1 rounded text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]'
+            : 'tab-btn px-2.5 py-1 rounded text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] hover:opacity-90';
+        });
+        Object.entries(tabPanes).forEach(([k, pane]) => {
+          pane.classList.toggle('hidden', k !== target);
+        });
+        selectNode(defaultNodePerTab[target]);
+      });
+    });
+
+    nodeBtns.forEach((btn) => {
+      btn.addEventListener('click', () => selectNode(btn.dataset.node));
+    });
+
+    selectNode('srv_company');
+  </script>
+</body>
+</html>
