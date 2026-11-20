@@ -2,8 +2,8 @@
 
 - **세션 ID**: `e03a06a9-88a7-41b9-a8ac-9febf14b79c2`
 - **추출 기기**: Windows PC
-- **기간**: 2026. 11. 3. 14시 49분 14초 ~ 2026. 11. 13. 13시 33분 26초
-- **총 대화 수**: 54턴
+- **기간**: 2026. 11. 3. 14시 49분 14초 ~ 2026. 11. 20. 9시 35분 7초
+- **총 대화 수**: 56턴
 
 > 💡 **맥북 / 다른 기기 Antigravity에서 이 세션을 보며 이어서 작업하는 법**:
 > 1. 에디터 탭에 이 파일(`.agents/sessions/latest-session.md`)을 열어두면 이전 대화 전체 내용을 그대로 보실 수 있습니다 (`Cmd+Shift+V`로 마크다운 미리보기).
@@ -616,3 +616,48 @@ sh setup-mac.sh
 ## 🙋‍♂️ 질문 #23 (2026. 11. 13. 13시 30분 33초)
 
 맥북의 안티그래비티에서 이 세션을 보면서 작업 하고 싶은거야.
+
+### 🤖 Antigravity 답변 (2026. 11. 13. 13시 34분 7초)
+
+아하! **Antigravity의 이 대화 세션 자체**를 맥북 Antigravity에서도 그대로 보면서 이어가시려는 거였군요!
+
+Antigravity의 기본 채팅 목록은 클라우드 동기화가 아닌 **각 PC 내부(`~/.gemini/antigravity/`)에 로컬 저장**되기 때문에, 맥북에서 로그인만 해서는 좌측 채팅 목록에 자동 동기화되지 않습니다.
+
+그래서 **맥북 Antigravity에서 프로젝트만 열면 이 세션 전문을 그대로 읽고 100% 똑같은 기억으로 이어서 대화할 수 있도록** 방금 자동 인계 시스템을 세팅해 GitHub(`5c0f8c0`)에 올려두었습니다!
+
+---
+
+### 1. 방금 세팅해 둔 3가지
+1. **지금 이 세션(54턴 전문) + 아키텍처 다이어그램 세션 마크다운 추출 완료**
+   - 현재 대화 전문: [latest-session.md](../../.agents/sessions/latest-session.md) ([session-e03a06a9.md](../../.agents/sessions/session-e03a06a9.md))
+   - 어제 그리셨던 아키텍처·시퀀스 다이어그램 세션 & HTML 원본: [session-a7417dd7.md](../../.agents/sessions/session-a7417dd7.md), [architecture_diagram.html](../../.agents/sessions/artifacts/a7417dd7/architecture_diagram.html), [sequence_diagram.html](../../.agents/sessions/artifacts/a7417dd7/sequence_diagram.html)
+   - *(문서 안의 윈도우 경로 `e:/...` 링크도 맥북에서 클릭하면 바로 열리도록 상대 경로로 자동 변환해 두었습니다.)*
+2. **Antigravity 자동 기억 파일 ([GEMINI.md](../../GEMINI.md)) 생성**
+   - Antigravity가 프로젝트 폴더를 열 때 모든 새 대화에 자동으로 읽는 공식 규칙 파일입니다. 맥북에서 새 채팅을 열어도 지금까지 만든 `v0.7.0` 구조, RSI 엔진, GCP/Pro 모델 논의 맥락을 자동으로 알고 시작합니다.
+3. **`npm run sync:save` 실행 시 대화록 자동 백업 ([export-session.js](../../tools/export-session.js))**
+   - 앞으로 윈도우든 맥북이든 작업 끝날 때 `npm run sync:save`만 치면, **그 기기의 Antigravity 대화 내역까지 `.agents/sessions/latest-session.md`로 자동 추출해서 GitHub에 같이 올려줍니다.**
+
+---
+
+### 2. 맥북 Antigravity에서 바로 보며 이어가는 법
+
+1. 맥북에서 저장소를 클론하고 **Antigravity**로 `my_company` 폴더를 엽니다:
+   ```bash
+   gh repo clone Mada51/my_company
+   ```
+2. **이전 대화 눈으로 보면서 작업하기**:
+   - 좌측 파일 트리에서 `.agents/sessions/latest-session.md`를 열고 **`Cmd + Shift + V`**(마크다운 미리보기)를 누르면 지금 나눈 모든 질문·답변을 깔끔하게 보실 수 있습니다.
+3. **맥북 Antigravity 채팅창에서 바로 이어가기**:
+   - 새 대화를 열고 아래 한 줄만 입력하시면 이 세션을 그대로 이어받습니다:
+     ```text
+     @.agents/sessions/latest-session.md 이어서 작업하자
+     ```
+
+> 💡 **추가 팁 (나중에 GCP VM을 띄우신 뒤)**:
+> 나중에 GCP VM에 코드를 올리신 뒤에는 윈도우와 맥북의 Antigravity 모두 **Remote-SSH로 같은 GCP VM에 접속**해서 쓰시면 동기화 명령조차 필요 없이 아예 하나의 원격 작업실을 두 기기에서 공유하실 수도 있습니다!
+
+---
+
+## 🙋‍♂️ 질문 #24 (2026. 11. 20. 9시 34분 46초)
+
+여기 까지는 모두 푸시했어?
